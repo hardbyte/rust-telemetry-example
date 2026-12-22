@@ -1,5 +1,5 @@
-use crate::db::Book;
 use async_trait::async_trait;
+use bookapp_dal::Book;
 use client::Client;
 use tracing::instrument;
 
@@ -43,18 +43,5 @@ impl RemoteBookDetailsProvider {
             .send()
             .await
             .map_err(Box::new)
-    }
-}
-
-/// Stub implementation of BookDetailsProvider for testing
-#[allow(dead_code)]
-pub struct StubBookDetailsProvider;
-
-#[async_trait]
-impl BookDetailsProvider for StubBookDetailsProvider {
-    #[instrument(skip(self, books), fields(num_books = books.len()))]
-    async fn enrich_book_details(&self, books: &[Book]) {
-        tracing::info!("Using stub book details provider for {} books", books.len());
-        // No-op implementation for testing
     }
 }

@@ -36,26 +36,8 @@ pub struct BookFilterParams {
 }
 
 #[derive(Debug)]
-pub enum SortField {
-    Title,
-    Author,
-    Id,
-    Status,
-}
-
-#[derive(Debug)]
-pub enum SortOrder {
-    Asc,
-    Desc,
-}
-
-#[derive(Debug)]
 pub struct BookSearchParams {
     pub search_term: Option<String>,
-    pub statuses: Vec<BookStatus>,
-    pub min_id: Option<i32>,
-    pub sort_by: SortField,
-    pub sort_order: SortOrder,
     pub page: i64,
     pub per_page: i64,
 }

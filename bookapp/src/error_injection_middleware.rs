@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::routing::{get, put};
 use axum::{extract::Request, middleware::Next, response::IntoResponse, Extension, Json, Router};
-use hyper::StatusCode;
 use matchit::Router as MatchRouter;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};

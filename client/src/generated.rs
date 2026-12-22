@@ -488,7 +488,7 @@ pub mod builder {
             self.body = value
                 .try_into()
                 .map(From::from)
-                .map_err(|s| format!("conversion to `BookCreateIn` for body failed: {s}"));
+                .map_err(|s| format!("conversion to `BookCreateIn` for body failed: {}", s));
             self
         }
         pub fn body_map<F>(mut self, f: F) -> Self
@@ -704,7 +704,7 @@ pub mod builder {
             self.body = value
                 .try_into()
                 .map(From::from)
-                .map_err(|s| format!("conversion to `BookCreateIn` for body failed: {s}"));
+                .map_err(|s| format!("conversion to `BookCreateIn` for body failed: {}", s));
             self
         }
         pub fn body_map<F>(mut self, f: F) -> Self

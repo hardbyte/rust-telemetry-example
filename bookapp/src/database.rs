@@ -43,11 +43,11 @@ impl DatabasePools {
     ) -> Result<Self> {
         let config = config.unwrap_or_default();
 
-        info!(write_url = write_url, "Creating write pool");
+        info!("Creating write pool");
         let write_pool = create_pool(write_url, &config).await?;
 
         let read_pool = if let Some(read_url) = read_url {
-            info!(read_url = read_url, "Creating separate read pool");
+            info!("Creating separate read pool");
             create_pool(read_url, &config).await?
         } else {
             info!("Using write pool for read operations");
@@ -56,9 +56,7 @@ impl DatabasePools {
 
         // Run migrations on write pool only
         debug!("Running migrations on write pool");
-        sqlx::migrate!("../bookapp-dal/migrations")
-            .run(write_pool.as_ref())
-            .await?;
+        bookapp_dal::MIGRATOR.run(write_pool.as_ref()).await?;
 
         Ok(Self {
             write_pool,
