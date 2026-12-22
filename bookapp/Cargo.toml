@@ -17,7 +17,7 @@ opentelemetry-otlp = { version= "0.32.0", features = [
     "reqwest-client",
     "grpc-tonic",
 ]}
-opentelemetry_sdk = { version= "0.32.1", features = ["trace", "opentelemetry-http", "rt-tokio"]}
+opentelemetry_sdk = { version= "0.32.1", features = ["trace", "opentelemetry-http", "rt-tokio", "jaeger_remote_sampler"]}
 serde = "1.0.229"
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "postgres"] }
 tokio = { version = "1.53.1", features = ["full", "tracing"] }

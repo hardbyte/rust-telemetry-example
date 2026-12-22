@@ -1,0 +1,7 @@
+{
+  "default_strategy": { "type": "probabilistic", "param": 1.0 },
+  "service_strategies": [
+    { "service": "bookapp", "type": "probabilistic", "param": 1.0 },
+    { "service": "backend", "type": "probabilistic", "param": 1.0 }
+  ]
+}

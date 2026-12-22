@@ -1,0 +1,49 @@
+# Puts Grafana Alloy between the services and the telemetry stack, and turns on
+# live control of filters and sampling. See docs/live-tracing-control.md.
+#
+#   docker compose -f docker-compose.yaml -f docker-compose.alloy.yaml --profile default up
+
+x-live-control: &live-control
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4317
+  LIVE_FILTER_POLL_SECONDS: "2"
+  OTEL_TRACES_SAMPLER: parentbased_jaeger_remote
+  OTEL_TRACES_SAMPLER_ARG: endpoint=http://alloy:5778/sampling,pollingIntervalMs=2000,initialSamplingRate=1.0
+
+services:
+  app:
+    environment:
+      <<: *live-control
+      LIVE_FILTER_FILE: /etc/live/filters/bookapp.json
+    volumes:
+      # Mount the directory: a single-file mount keeps the old file when an editor replaces it.
+      - ./telemetry-config/live/filters:/etc/live/filters:ro
+    depends_on:
+      alloy:
+        condition: service_started
+
+  backend:
+    environment:
+      <<: *live-control
+      LIVE_FILTER_FILE: /etc/live/filters/backend.json
+    volumes:
+      - ./telemetry-config/live/filters:/etc/live/filters:ro
+    depends_on:
+      alloy:
+        condition: service_started
+
+  alloy:
+    profiles: [default, ci]
+    image: grafana/alloy:v1.23.0
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    ports:
+      - "12345:12345"
+    volumes:
+      - ./telemetry-config/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ./telemetry-config/live/alloy:/etc/live/alloy:ro
+    depends_on:
+      telemetry:
+        condition: service_healthy
