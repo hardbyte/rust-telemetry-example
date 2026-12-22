@@ -114,7 +114,7 @@ This repository demonstrates several production-ready observability patterns:
 The **tracing** crate is used to instrument the application code. The `tracing-opentelemetry` crate exports this data to the 
 OpenTelemetry Collector. The implementation demonstrates context propagation for:
 
-- **HTTP**: Using `axum-tracing-opentelemetry` for server-side and `reqwest-tracing` for client-side propagation.
+- **HTTP**: Using `axum-tracing-opentelemetry` for server-side propagation.
 - **Generated Client**: An OpenAPI-generated progenitor client is hooked to inject trace headers automatically.
 - **Kafka**: Trace context is passed via message headers and used to create linked spans in the consumer.
 
@@ -141,7 +141,6 @@ kafka exporting them all to Prometheus.
 
 You can carry out metric queries against traces in Grafana:
 
-```promql
 ```traceql
 { event.target ="sqlx::query" && event.summary =~ "insert.*"} | quantile_over_time(duration, 0.95) by (event.summary)
 ```
@@ -306,7 +305,9 @@ The `bookapp-dal` crate implements a clean separation between business logic and
 
 ### Usage Example
 ```rust
-use bookapp_dal::{BookRepository, BookRepositoryImpl, BookCreateInput};
+use bookapp_dal::{
+    BookCreateInput, BookFilterParams, BookRepository, BookRepositoryImpl, BookStatus,
+};
 
 // Initialize with read/write pool separation
 let db_pools = DatabasePools::new(

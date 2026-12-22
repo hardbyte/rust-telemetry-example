@@ -1,16 +1,8 @@
-use opentelemetry::trace::TracerProvider;
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use std::time::Duration;
 
-use opentelemetry_otlp::WithExportConfig;
-use opentelemetry_sdk::{propagation::TraceContextPropagator, trace::SdkTracerProvider};
-use tracing_opentelemetry::OpenTelemetryLayer;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::{EnvFilter, Registry};
-
 // Configuration constants
-const DEFAULT_OTLP_ENDPOINT: &str = "http://localhost:4317";
 const APP_BASE_URL: &str = "http://localhost:8000";
 const TELEMETRY_BASE_URL: &str = "http://localhost:3000";
 const TEMPO_DIRECT_URL: &str = "http://localhost:3200";
@@ -102,36 +94,13 @@ struct Resource {
 
 #[derive(Debug, Deserialize)]
 struct ScopeSpan {
-    #[allow(dead_code)]
-    scope: Option<serde_json::Value>,
     spans: Vec<Span>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Span {
-    #[serde(rename = "traceId")]
-    #[allow(dead_code)]
-    trace_id: String,
-    #[serde(rename = "spanId")]
-    #[allow(dead_code)]
-    span_id: String,
-    #[serde(rename = "parentSpanId")]
-    #[allow(dead_code)]
-    parent_span_id: Option<String>,
-    #[allow(dead_code)]
-    flags: Option<u32>,
     name: String,
     kind: String,
-    #[serde(rename = "startTimeUnixNano")]
-    #[allow(dead_code)]
-    start_time_unix_nano: Option<String>,
-    #[serde(rename = "endTimeUnixNano")]
-    #[allow(dead_code)]
-    end_time_unix_nano: Option<String>,
-    #[allow(dead_code)]
-    attributes: Vec<KeyValue>,
-    #[allow(dead_code)]
-    events: Option<Vec<serde_json::Value>>,
     status: Status,
 }
 
@@ -145,9 +114,6 @@ struct KeyValue {
 struct Value {
     #[serde(rename = "stringValue")]
     string_value: Option<String>,
-    #[serde(rename = "intValue")]
-    #[allow(dead_code)]
-    int_value: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,44 +188,6 @@ impl Default for TestConfig {
             }),
         }
     }
-}
-
-static INIT: std::sync::Once = std::sync::Once::new();
-
-fn init_test_tracing() -> TestResult<()> {
-    INIT.call_once(|| {
-        // Set up OpenTelemetry
-        opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-
-        let otlp_endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .unwrap_or_else(|_| DEFAULT_OTLP_ENDPOINT.to_string());
-        println!("Test OTLP Exporter Endpoint: {otlp_endpoint}");
-
-        let exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_tonic()
-            .with_endpoint(otlp_endpoint)
-            .build()
-            .expect("Failed to create OTLP span exporter for tests");
-
-        let provider = SdkTracerProvider::builder()
-            .with_batch_exporter(exporter)
-            .build();
-
-        opentelemetry::global::set_tracer_provider(provider.clone());
-        let tracer = provider.tracer("integration_test");
-
-        // Set up tracing subscriber with OpenTelemetry layer
-        let telemetry_layer = OpenTelemetryLayer::new(tracer);
-        let subscriber = Registry::default()
-            .with(EnvFilter::from_default_env())
-            .with(telemetry_layer);
-
-        tracing::subscriber::set_global_default(subscriber)
-            .expect("Failed to set global tracing subscriber");
-
-        println!("Test tracing initialized");
-    });
-    Ok(())
 }
 
 fn validate_trace_id(trace_id: &str) -> TestResult<()> {
@@ -588,12 +516,10 @@ async fn test_root_endpoint_generates_telemetry() -> TestResult<()> {
     println!("  Expected service: {}", config.expected_service_name);
     println!("  Expected span: {}", config.expected_span_name);
 
-    init_test_tracing()?;
-
     let http_client = HttpClient::new();
     verify_service_connectivity(&http_client, &config).await?;
 
-    let (trace_id, _) = execute_traced_request(&config).await?;
+    let trace_id = execute_traced_request(&http_client, &config).await?;
     wait_for_trace_propagation(&config).await;
 
     // Test all telemetry systems
@@ -606,8 +532,6 @@ async fn test_root_endpoint_generates_telemetry() -> TestResult<()> {
 #[tokio::test]
 async fn test_error_endpoint_generates_error_trace() -> TestResult<()> {
     let config = TestConfig::default();
-    init_test_tracing()?;
-
     let http_client = HttpClient::new();
 
     // Configure error injection with unique endpoint pattern
@@ -738,8 +662,10 @@ async fn query_tempo_for_trace_with_error_status(
     ))
 }
 
-async fn execute_traced_request(config: &TestConfig) -> TestResult<(String, HttpClient)> {
-    let http_client = HttpClient::new();
+async fn execute_traced_request(
+    http_client: &HttpClient,
+    config: &TestConfig,
+) -> TestResult<String> {
     let endpoint_url = format!("{}{}", config.app_url, config.books_endpoint);
 
     println!("📡 Sending request to {} endpoint", config.books_endpoint);
@@ -802,7 +728,7 @@ async fn execute_traced_request(config: &TestConfig) -> TestResult<(String, Http
         response.status(),
         trace_id
     );
-    Ok((trace_id, http_client))
+    Ok(trace_id)
 }
 
 async fn wait_for_trace_propagation(config: &TestConfig) {
@@ -964,7 +890,6 @@ async fn test_observability_coverage() -> TestResult<()> {
     let config = TestConfig::default();
     println!("🚀 Starting observability test");
 
-    init_test_tracing()?;
     let http_client = HttpClient::new();
     verify_service_connectivity(&http_client, &config).await?;
 

@@ -36,7 +36,6 @@ fn init_logger_provider() -> Result<SdkLoggerProvider, opentelemetry_otlp::Expor
     let exporter = LogExporter::builder().with_tonic().build()?;
 
     Ok(SdkLoggerProvider::builder()
-        //.with_resource()
         .with_batch_exporter(exporter)
         .build())
 }

@@ -348,7 +348,6 @@ impl BookRepository for BookRepositoryImpl {
     }
 
     async fn search_books(&self, params: BookSearchParams) -> Result<Vec<Book>> {
-        // Simplified search for now - can be enhanced later with conditional queries
         let offset = (params.page - 1) * params.per_page;
 
         if let Some(search_term) = params.search_term {
@@ -418,7 +417,7 @@ impl BookRepository for BookRepositoryImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{BookFilterParams, BookSearchParams, BookStatus, SortField, SortOrder};
+    use crate::models::{BookFilterParams, BookSearchParams, BookStatus};
     use sqlx::PgPool;
 
     #[sqlx::test]
@@ -594,10 +593,6 @@ mod tests {
         // Search for it
         let search_params = BookSearchParams {
             search_term: Some("Unique Search".to_string()),
-            statuses: vec![],
-            min_id: None,
-            sort_by: SortField::Title,
-            sort_order: SortOrder::Asc,
             page: 1,
             per_page: 10,
         };

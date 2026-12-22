@@ -1,14 +1,17 @@
 #[cfg(test)]
 mod tests {
 
-    use crate::book_details::{BookDetailsProvider, StubBookDetailsProvider};
+    use crate::book_details::BookDetailsProvider;
     use crate::book_ingestion;
     use crate::database::DatabasePools;
-    use crate::db::{BookCreateIn, BookRepository, BookRepositoryImpl, BookStatus};
+    use async_trait::async_trait;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
         Extension,
+    };
+    use bookapp_dal::{
+        Book, BookCreateInput, BookRepository, BookRepositoryImpl, BookStatus, MIGRATOR,
     };
     use dotenv::dotenv;
     use rdkafka::producer::FutureProducer;
@@ -16,6 +19,14 @@ mod tests {
     use sqlx::PgPool;
     use std::sync::Arc;
     use tower::ServiceExt;
+
+    /// Stands in for the backend service, which the tests do not run.
+    struct StubBookDetailsProvider;
+
+    #[async_trait]
+    impl BookDetailsProvider for StubBookDetailsProvider {
+        async fn enrich_book_details(&self, _books: &[Book]) {}
+    }
 
     // Helper to setup a transactional test app
     async fn setup_transactional_test_app(pool: PgPool) -> axum::Router {
@@ -42,7 +53,7 @@ mod tests {
         serde_json::from_slice(&body_bytes).unwrap()
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_get_all_books(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let response = app
@@ -61,11 +72,11 @@ mod tests {
         assert!(json.is_array(), "Response should be an array of books");
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_get_existing_book(pool: PgPool) {
         // Create a book to ensure it exists
         let repo = BookRepositoryImpl::single_pool(Arc::new(pool.clone()));
-        let input = BookCreateIn {
+        let input = BookCreateInput {
             title: "Test Title".to_string(),
             author: "Test Author".to_string(),
             status: Some(BookStatus::Available),
@@ -92,7 +103,7 @@ mod tests {
         assert_eq!(json["status"], "Available");
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_get_nonexistent_book(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let response = app
@@ -108,11 +119,11 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_update_existing_book(pool: PgPool) {
         // Create a book to update
         let repo = BookRepositoryImpl::single_pool(Arc::new(pool.clone()));
-        let input = BookCreateIn {
+        let input = BookCreateInput {
             title: "Original Title".to_string(),
             author: "Original Author".to_string(),
             status: Some(BookStatus::Available),
@@ -138,7 +149,7 @@ mod tests {
         assert_eq!(updated_book.title, "Updated Title");
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_update_nonexistent_book(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let req = Request::builder()
@@ -157,10 +168,10 @@ mod tests {
         assert_eq!(json, 0); // 0 rows affected
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_update_book_invalid_json(pool: PgPool) {
         let repo = BookRepositoryImpl::single_pool(Arc::new(pool.clone()));
-        let input = BookCreateIn {
+        let input = BookCreateInput {
             title: "Title".to_string(),
             author: "Author".to_string(),
             status: Some(BookStatus::Available),
@@ -179,7 +190,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_create_book_success(pool: PgPool) {
         let app = setup_transactional_test_app(pool.clone()).await;
         let req = Request::builder()
@@ -203,7 +214,7 @@ mod tests {
         assert!(matches!(created_book.status, BookStatus::Available));
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_create_book_invalid_json(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let req = Request::builder()
@@ -217,7 +228,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_create_book_missing_fields(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let req = Request::builder()
@@ -232,7 +243,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_bulk_create_books_success(pool: PgPool) {
         let app = setup_transactional_test_app(pool.clone()).await;
         let req = Request::builder()
@@ -262,7 +273,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_bulk_create_books_empty_array(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let req = Request::builder()
@@ -280,7 +291,7 @@ mod tests {
         assert_eq!(json.as_array().unwrap().len(), 0);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_bulk_create_books_invalid_json(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let req = Request::builder()
@@ -294,11 +305,11 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_delete_existing_book(pool: PgPool) {
         // Create a book to delete
         let repo = BookRepositoryImpl::single_pool(Arc::new(pool.clone()));
-        let input = BookCreateIn {
+        let input = BookCreateInput {
             title: "To Delete Title".to_string(),
             author: "To Delete Author".to_string(),
             status: Some(BookStatus::Available),
@@ -324,7 +335,7 @@ mod tests {
         assert_eq!(get_response.status(), StatusCode::NOT_FOUND);
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_delete_nonexistent_book(pool: PgPool) {
         let app = setup_transactional_test_app(pool).await;
         let req = Request::builder()

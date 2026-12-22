@@ -1,10 +1,10 @@
 use crate::book_details::BookDetailsProvider;
 use crate::database::DatabasePools;
-use crate::db::{Book, BookCreateIn, BookRepository, BookRepositoryImpl, BookStatus};
 use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::routing::{delete, get, patch, post};
 use axum::{Extension, Json, Router};
+use bookapp_dal::{Book, BookCreateInput, BookRepository, BookRepositoryImpl, BookStatus};
 use rdkafka::producer::FutureProducer;
 use std::sync::Arc;
 use tracing::Level;
@@ -82,7 +82,7 @@ async fn delete_book(
 async fn update_book(
     Extension(db_pools): Extension<DatabasePools>,
     Path(id): Path<i32>,
-    Json(book_data): Json<BookCreateIn>,
+    Json(book_data): Json<BookCreateInput>,
 ) -> Result<Json<i32>, StatusCode> {
     let book = Book {
         id,
@@ -108,7 +108,7 @@ async fn update_book(
 async fn create_book(
     Extension(db_pools): Extension<DatabasePools>,
     Extension(producer): Extension<FutureProducer>,
-    Json(book): Json<BookCreateIn>,
+    Json(book): Json<BookCreateInput>,
 ) -> Result<(StatusCode, Json<i32>), StatusCode> {
     let repo = BookRepositoryImpl::new(db_pools.write_pool, db_pools.read_pool);
     match repo.create(book).await {
@@ -123,7 +123,7 @@ async fn create_book(
 #[tracing::instrument(skip(db_pools), fields(num_books))]
 async fn bulk_create_books(
     Extension(db_pools): Extension<DatabasePools>,
-    Json(payload): Json<Vec<BookCreateIn>>,
+    Json(payload): Json<Vec<BookCreateInput>>,
 ) -> Result<(StatusCode, Json<Vec<i32>>), StatusCode> {
     let num = payload.len() as i64;
     tracing::Span::current().record("num_books", num);

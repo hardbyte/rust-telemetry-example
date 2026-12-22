@@ -7,5 +7,5 @@ pub use error::{DalError, Result};
 pub use models::*;
 pub use repository::{BookRepository, BookRepositoryImpl};
 
-// Re-export sqlx::PgPool for convenience
-pub use sqlx::PgPool;
+/// Schema migrations, run by the application at startup and by the tests.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();

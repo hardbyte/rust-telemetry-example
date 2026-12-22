@@ -1,10 +1,8 @@
 mod book_details;
 mod book_ingestion;
 mod database;
-mod db;
 mod error_injection_middleware;
 mod http_metrics;
-mod reqwest_traced_client;
 mod rest;
 #[cfg(test)]
 mod rest_tests;
@@ -67,15 +65,6 @@ fn router(db_pools: DatabasePools, producer: FutureProducer) -> Router {
         .layer(Extension(db_pools))
         // Sentry Tower middleware for HTTP request tracking and error capture
         .layer(NewSentryLayer::new_from_top())
-        // This layer creates a new Tracing span called "request" for each request,
-        // it logs headers etc but on its own doesn't do the OTEL trace context propagation.
-        // .layer(ServiceBuilder::new().layer(
-        //     TraceLayer::new_for_http()
-        //         .make_span_with(DefaultMakeSpan::new()
-        //             .include_headers(true)
-        //             .level(tracing::Level::INFO))
-        //
-        // ))
         // include trace context as header into the response
         .layer(OtelInResponseLayer)
         // start OpenTelemetry trace on incoming request
