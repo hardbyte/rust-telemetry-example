@@ -1,11 +1,15 @@
 mod generated;
 mod otel;
 
-pub use otel::inject_opentelemetry_context_into_request;
-
 pub use generated::*;
 
-/// State maintained by a [`Client`].
-/// Currently empty but required to use the with_pre_hook_async functionality.
-#[derive(Clone, Debug, Default)]
-pub struct ClientState {}
+impl progenitor_client::ClientHooks for Client {
+    async fn pre<E>(
+        &self,
+        request: &mut reqwest::Request,
+        _info: &progenitor_client::OperationInfo,
+    ) -> Result<(), Error<E>> {
+        otel::inject_opentelemetry_context_into_request(request);
+        Ok(())
+    }
+}

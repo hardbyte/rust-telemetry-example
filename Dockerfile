@@ -1,4 +1,4 @@
-ARG RUST_VERSION=1.98
+ARG RUST_VERSION=1.100
 
 FROM rust:${RUST_VERSION}-trixie AS builder
 WORKDIR /usr/src/bookapp

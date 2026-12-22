@@ -5,6 +5,9 @@ use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use sentry::integrations::tracing::{BreadcrumbLayer, ErrorLayer, LogLayer, SpanLayer};
+use tracing::Level;
+use tracing_subscriber::filter::{filter_fn, LevelFilter};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::Layer;
 
@@ -166,22 +169,24 @@ pub fn init_tracing() -> (
         opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&log_provider)
             .with_filter(otel_log_filter);
 
-    // Sentry tracing layer for error capture and performance monitoring
-    // Configure to capture errors and warnings with OpenTelemetry correlation
-    let sentry_layer =
-        sentry::integrations::tracing::layer().event_filter(|md| match *md.level() {
-            tracing::Level::ERROR => sentry::integrations::tracing::EventFilter::Event,
-            tracing::Level::WARN => sentry::integrations::tracing::EventFilter::Breadcrumb,
-            tracing::Level::INFO => sentry::integrations::tracing::EventFilter::Log,
-            tracing::Level::DEBUG => sentry::integrations::tracing::EventFilter::Ignore,
-            _ => sentry::integrations::tracing::EventFilter::Ignore,
-        });
+    // Sentry tracing layers: errors become issues, warnings become breadcrumbs on
+    // later issues, and info events become structured logs.
+    let sentry_layers = SpanLayer::new()
+        .with_filter(LevelFilter::INFO)
+        .and_then(ErrorLayer::new().with_filter(LevelFilter::ERROR))
+        .and_then(
+            BreadcrumbLayer::new()
+                .with_filter(filter_fn(|metadata| *metadata.level() == Level::WARN)),
+        )
+        .and_then(
+            LogLayer::new().with_filter(filter_fn(|metadata| *metadata.level() == Level::INFO)),
+        );
 
     // Build the subscriber by combining layers
     // IMPORTANT: Layer order matters!
     // 1. OpenTelemetry layer creates trace context
     // 2. Custom correlation layer extracts OTel context for Sentry
-    // 3. Sentry layer captures events with correlation
+    // 3. Sentry layers capture events with correlation
     let subscriber = tracing_subscriber::Registry::default()
         .with(
             console_subscriber::ConsoleLayer::builder()
@@ -191,7 +196,7 @@ pub fn init_tracing() -> (
         )
         .with(tracing_opentelemetry_layer) // OpenTelemetry layer first to create trace context
         .with(SentryOtelCorrelationLayer::new()) // Custom layer to add OTel context to Sentry
-        .with(sentry_layer) // Sentry layer captures events with correlation
+        .with(sentry_layers) // Sentry layers capture events with correlation
         .with(otel_log_layer)
         .with(opentelemetry_metrics_layer)
         .with(stdout_layer.with_filter(tracing_subscriber::EnvFilter::from_default_env()));

@@ -1,11 +1,11 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#     "locust==2.46.4",
-#     "opentelemetry-sdk==1.44.0",
-#     "opentelemetry-exporter-otlp-proto-grpc==1.44.0",
-#     "opentelemetry-instrumentation-requests==0.65b0",
-#     "opentelemetry-instrumentation-urllib3==0.65b0",
+#     "locust==2.48.0",
+#     "opentelemetry-sdk==1.46.2",
+#     "opentelemetry-exporter-otlp-proto-grpc==1.46.2",
+#     "opentelemetry-instrumentation-requests==0.67b2",
+#     "opentelemetry-instrumentation-urllib3==0.67b2",
 # ]
 # ///
 from locust import HttpUser, TaskSet, task, between
@@ -132,7 +132,7 @@ class BookTasks(TaskSet):
         with self.client.post("/books/bulk_add",
                               json=payload,
                               catch_response=True) as response:
-            if response.status_code == 200:
+            if response.status_code == 201:
                 try:
                     ids = response.json()
                     if isinstance(ids, list):

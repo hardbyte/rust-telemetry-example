@@ -278,11 +278,11 @@ The provided Locust script is also instrumented with OpenTelemetry.
 
 ```shell
 uvx \
-  --with 'opentelemetry-sdk==1.44.0' \
-  --with "opentelemetry-exporter-otlp-proto-grpc==1.44.0" \
-  --with "opentelemetry-instrumentation-requests==0.65b0" \
-  --with "opentelemetry-instrumentation-urllib3==0.65b0" \
-  --from locust==2.46.4 locust -f requests/locustfile.py
+  --with 'opentelemetry-sdk==1.46.2' \
+  --with "opentelemetry-exporter-otlp-proto-grpc==1.46.2" \
+  --with "opentelemetry-instrumentation-requests==0.67b2" \
+  --with "opentelemetry-instrumentation-urllib3==0.67b2" \
+  --from locust==2.48.0 locust -f requests/locustfile.py
 ```
 
 
