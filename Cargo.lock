@@ -2206,14 +2206,18 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "futures-util",
+ "http 1.5.0",
  "opentelemetry",
  "opentelemetry-http",
  "percent-encoding",
  "portable-atomic",
  "rand 0.9.5",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-stream",
+ "url",
 ]
 
 [[package]]

@@ -1,0 +1,45 @@
+// Edit while Alloy runs. An invalid file is refused and the last good one stays.
+
+declare "trace_policy" {
+	argument "forward_to" { }
+
+	export "input" {
+		value = otelcol.processor.tail_sampling.policy.input
+	}
+
+	otelcol.processor.tail_sampling "policy" {
+		// A trace is judged this long after its first span arrives.
+		decision_wait = "5s"
+
+		policy {
+			name = "errors"
+			type = "status_code"
+
+			status_code {
+				status_codes = ["ERROR"]
+			}
+		}
+
+		policy {
+			name = "slow"
+			type = "latency"
+
+			latency {
+				threshold_ms = 500
+			}
+		}
+
+		policy {
+			name = "the-rest"
+			type = "probabilistic"
+
+			probabilistic {
+				sampling_percentage = 100
+			}
+		}
+
+		output {
+			traces = argument.forward_to.value
+		}
+	}
+}

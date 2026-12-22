@@ -4,6 +4,8 @@ mod database;
 mod db;
 mod error_injection_middleware;
 mod http_metrics;
+mod live_filter;
+mod remote_sampler;
 mod reqwest_traced_client;
 mod rest;
 #[cfg(test)]

@@ -1,3 +1,5 @@
+use crate::live_filter::{LiveFilters, StartupFilters};
+use crate::remote_sampler;
 use crate::sentry_correlation::SentryOtelCorrelationLayer;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_otlp::{LogExporter, WithExportConfig};
@@ -99,8 +101,12 @@ pub fn init_tracing() -> (
         .build()
         .expect("Failed to create OTLP span exporter");
 
-    let tracer_provider = SdkTracerProvider::builder()
-        .with_batch_exporter(exporter)
+    let service_name = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "bookapp".to_string());
+    let mut tracer_provider = SdkTracerProvider::builder().with_batch_exporter(exporter);
+    if let Some(sampler) = remote_sampler::from_env(&service_name) {
+        tracer_provider = tracer_provider.with_sampler(sampler);
+    }
+    let tracer_provider = tracer_provider
         .with_resource(
             opentelemetry_sdk::Resource::builder()
                 .with_attributes(vec![opentelemetry::KeyValue::new(
@@ -119,23 +125,21 @@ pub fn init_tracing() -> (
     // shutdown on it when application ends.
     opentelemetry::global::set_tracer_provider(tracer_provider.clone());
 
-    // Filter the tracing layer - we can add custom filters that only impact the tracing layer
-    let tracing_level_filter = tracing_subscriber::filter::Targets::new()
-        .with_target("bookapp", tracing::Level::TRACE)
-        .with_target("backend", tracing::Level::TRACE)
-        .with_target("sqlx", tracing::Level::DEBUG)
-        .with_target("tower_http", tracing::Level::INFO)
-        .with_target("hyper_util", tracing::Level::INFO)
-        .with_target("h2", tracing::Level::WARN)
-        // Note an optional feature flag crate sets this most important trace from tracing to info level
-        .with_target("otel::tracing", tracing::Level::INFO)
-        .with_default(tracing::Level::INFO);
+    // The filters each output starts with. `LIVE_FILTER_FILE` can change them while the
+    // process runs.
+    let ((traces_filter, logs_filter, stdout_filter), live_filters) =
+        LiveFilters::new(StartupFilters {
+            // An optional feature flag of tracing-opentelemetry-instrumentation-sdk raises
+            // the important `otel::tracing` spans from trace to info level.
+            traces: "info,bookapp=trace,backend=trace,sqlx=debug,otel::tracing=info".into(),
+            logs: "info,backend=debug,bookapp=debug,sqlx=info".into(),
+            stdout: std::env::var("RUST_LOG").unwrap_or_else(|_| "error".into()),
+        });
 
     // turn our OTLP pipeline into a tracing layer
-    let service_name = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "bookapp".to_string());
     let tracing_opentelemetry_layer = tracing_opentelemetry::layer()
         .with_tracer(tracer_provider.tracer(service_name))
-        .with_filter(tracing_level_filter);
+        .with_filter(traces_filter);
 
     // Configure the stdout fmt layer
     let format = tracing_subscriber::fmt::format()
@@ -149,23 +153,9 @@ pub fn init_tracing() -> (
 
     // Layer that directly sends log events to OTEL
     let log_provider = init_logger_provider().unwrap();
-    // Add a tracing filter to filter events from crates used by opentelemetry-otlp.
-    // The filter levels are set as follows:
-    // - Allow `info` level and above by default.
-    // - Restrict `hyper`, `tonic`, and `reqwest` to `error` level logs only.
-    // This ensures events generated from these crates within the OTLP Exporter are not looped back,
-    // thus preventing infinite event generation.
-    // Note: This will also drop events from these crates used outside the OTLP Exporter.
-    // For more details, see: https://github.com/open-telemetry/opentelemetry-rust/issues/761
-    let otel_log_filter =
-        tracing_subscriber::EnvFilter::new("info,backend=debug,bookapp=debug,sqlx=info")
-            .add_directive("hyper=error".parse().unwrap())
-            .add_directive("tonic=error".parse().unwrap())
-            .add_directive("reqwest=error".parse().unwrap());
-
     let otel_log_layer =
         opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(&log_provider)
-            .with_filter(otel_log_filter);
+            .with_filter(logs_filter);
 
     // Sentry tracing layer for error capture and performance monitoring
     // Configure to capture errors and warnings with OpenTelemetry correlation
@@ -195,10 +185,11 @@ pub fn init_tracing() -> (
         .with(sentry_layer) // Sentry layer captures events with correlation
         .with(otel_log_layer)
         .with(opentelemetry_metrics_layer)
-        .with(stdout_layer.with_filter(tracing_subscriber::EnvFilter::from_default_env()));
+        .with(stdout_layer.with_filter(stdout_filter));
 
     // Set the subscriber as the global default
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set subscriber");
+    live_filters.watch_from_env();
 
     // Return the tracer, meter and logger provider as a tuple for shutdown
     (tracer_provider, meter_provider, log_provider, sentry_guard)

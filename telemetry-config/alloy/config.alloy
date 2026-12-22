@@ -1,0 +1,57 @@
+// Receives OTLP from the services, applies the live trace policy, and forwards to
+// the telemetry stack. The two files under /etc/live/alloy are reread while Alloy runs.
+
+otelcol.receiver.otlp "services" {
+	grpc {
+		endpoint = "0.0.0.0:4317"
+	}
+
+	output {
+		traces  = [live.trace_policy.services.input]
+		metrics = [otelcol.processor.batch.telemetry.input]
+		logs    = [otelcol.processor.batch.telemetry.input]
+	}
+}
+
+// What Alloy keeps of the spans it receives.
+import.file "live" {
+	filename       = "/etc/live/alloy/trace-policy.alloy"
+	detector       = "poll"
+	poll_frequency = "2s"
+}
+
+live.trace_policy "services" {
+	forward_to = [otelcol.processor.batch.telemetry.input]
+}
+
+// How many traces the services start: their SDKs poll this endpoint.
+otelcol.extension.jaeger_remote_sampling "services" {
+	http {
+		endpoint = "0.0.0.0:5778"
+	}
+
+	source {
+		file            = "/etc/live/alloy/sampling.json"
+		reload_interval = "2s"
+	}
+}
+
+otelcol.processor.batch "telemetry" {
+	timeout = "1s"
+
+	output {
+		traces  = [otelcol.exporter.otlp.telemetry.input]
+		metrics = [otelcol.exporter.otlp.telemetry.input]
+		logs    = [otelcol.exporter.otlp.telemetry.input]
+	}
+}
+
+otelcol.exporter.otlp "telemetry" {
+	client {
+		endpoint = "telemetry:4317"
+
+		tls {
+			insecure = true
+		}
+	}
+}
