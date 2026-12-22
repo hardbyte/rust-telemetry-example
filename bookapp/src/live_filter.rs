@@ -47,11 +47,7 @@ impl<S: Subscriber> Output<S> {
         startup: String,
         caps: &'static [&'static str],
     ) -> (reload::Layer<EnvFilter, S>, Self) {
-        let filter = build_filter(&startup, caps).unwrap_or_else(|error| {
-            eprintln!("invalid startup filter for {name}, using `info`: {error}");
-            build_filter("info", caps).expect("built-in directives parse")
-        });
-        let (layer, handle) = reload::Layer::new(filter);
+        let (layer, handle) = reload::Layer::new(startup_filter(&startup, caps));
         let output = Self {
             name,
             startup,
@@ -66,13 +62,22 @@ impl<S: Subscriber> Output<S> {
     }
 }
 
-/// Parses strictly: `EnvFilter::new` would skip a bad directive and apply the rest.
+/// Skips a bad directive, as `EnvFilter::from_default_env` does, so that a mistake in
+/// `RUST_LOG` does not stop the service.
+fn startup_filter(directives: &str, caps: &[&str]) -> EnvFilter {
+    with_caps(EnvFilter::builder().parse_lossy(directives), caps)
+}
+
+/// Refuses a document's filter if any directive is bad.
+fn requested_filter(directives: &str, caps: &[&str]) -> Result<EnvFilter, ParseError> {
+    Ok(with_caps(EnvFilter::builder().parse(directives)?, caps))
+}
+
 /// A cap replaces any directive for the same target, so it is added last.
-fn build_filter(directives: &str, caps: &[&str]) -> Result<EnvFilter, ParseError> {
-    caps.iter()
-        .try_fold(EnvFilter::builder().parse(directives)?, |filter, cap| {
-            Ok(filter.add_directive(cap.parse()?))
-        })
+fn with_caps(filter: EnvFilter, caps: &[&str]) -> EnvFilter {
+    caps.iter().fold(filter, |filter, cap| {
+        filter.add_directive(cap.parse().expect("built-in directives parse"))
+    })
 }
 
 #[derive(Debug)]
@@ -174,8 +179,11 @@ fn parse_output<S: Subscriber>(
     output: &Output<S>,
     requested: &Option<String>,
 ) -> Result<EnvFilter, ApplyError> {
-    build_filter(output.directives(requested), output.caps)
-        .map_err(|error| ApplyError::Directives(output.name, error))
+    match requested {
+        Some(directives) => requested_filter(directives, output.caps)
+            .map_err(|error| ApplyError::Directives(output.name, error)),
+        None => Ok(startup_filter(&output.startup, output.caps)),
+    }
 }
 
 fn reload_output<S>(output: &Output<S>, filter: EnvFilter) -> Result<(), ApplyError> {
@@ -301,6 +309,20 @@ mod tests {
             emit();
             assert_eq!(names.take(), ["request"]);
         });
+    }
+
+    #[test]
+    fn a_bad_startup_directive_is_skipped() {
+        let ((_, _, stdout), _filters) =
+            LiveFilters::<Registry, Registry, Registry>::new(StartupFilters {
+                traces: "info".into(),
+                logs: "info".into(),
+                stdout: "bookapp=loud,info".into(),
+            });
+        let names = SpanNames::default();
+        let subscriber = Registry::default().with(names.clone().with_filter(stdout));
+        tracing::subscriber::with_default(subscriber, emit);
+        assert_eq!(names.take(), ["request"]);
     }
 
     #[test]

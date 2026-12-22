@@ -40,7 +40,7 @@ services:
       - --disable-reporting
       - /etc/alloy/config.alloy
     ports:
-      - "12345:12345"
+      - "127.0.0.1:12345:12345"
     volumes:
       - ./telemetry-config/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - ./telemetry-config/live/alloy:/etc/live/alloy:ro

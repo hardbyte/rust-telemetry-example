@@ -71,7 +71,7 @@ impl SamplerArg {
                     }
                 }
                 "initialSamplingRate" => {
-                    if let Ok(rate) = value.trim().parse() {
+                    if let Ok(rate @ 0.0..=1.0) = value.trim().parse() {
                         parsed.initial_rate = rate;
                     }
                 }
@@ -162,6 +162,35 @@ mod tests {
             completed(r#"{"strategyType":1,"rateLimitingSampling":{"maxTracesPerSecond":5}}"#),
             json!({"strategyType": "RATELIMITING", "rateLimitingSampling": {"maxTracesPerSecond": 5}})
         );
+    }
+
+    #[test]
+    fn per_operation_rates_are_filled_in() {
+        assert_eq!(
+            completed(
+                r#"{"probabilisticSampling":{},"operationSampling":{"perOperationStrategies":[{"operation":"GET /health","probabilisticSampling":{}}]}}"#
+            ),
+            json!({
+                "strategyType": "PROBABILISTIC",
+                "probabilisticSampling": {"samplingRate": 0},
+                "operationSampling": {
+                    "defaultSamplingProbability": 0,
+                    "defaultLowerBoundTracesPerSecond": 0,
+                    "defaultUpperBoundTracesPerSecond": 0,
+                    "perOperationStrategies": [
+                        {"operation": "GET /health", "probabilisticSampling": {"samplingRate": 0}}
+                    ]
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn an_impossible_initial_rate_is_ignored() {
+        for rate in ["-1", "2", "NaN"] {
+            let arg = SamplerArg::parse(&format!("initialSamplingRate={rate}"));
+            assert_eq!(arg.initial_rate, 1.0, "{rate}");
+        }
     }
 
     #[test]

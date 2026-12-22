@@ -20,6 +20,9 @@ services and the telemetry stack. Its UI is at [localhost:12345](http://localhos
 Each is polled every two seconds in this setup. An invalid file is reported in the
 log and the last good one stays in force.
 
+The filter files start at `info`, which is quieter than the services' own startup
+filters, so that there is detail to turn on.
+
 ## Which one to use
 
 - **More detail** can only come from the process. Alloy never sees a span that the
@@ -108,6 +111,9 @@ instances, put a layer with `otelcol.exporter.loadbalancing` in front, keyed by
 trace ID.
 
 ## In Kubernetes
+
+Restrict who can change these files. A `trace` filter can send query details and
+request data to the telemetry stack.
 
 Mount the filter documents from a ConfigMap as a directory. A `subPath` mount is
 never updated. The kubelet refreshes mounted ConfigMaps periodically, so expect a
