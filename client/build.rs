@@ -1,5 +1,4 @@
-use progenitor::{GenerationSettings, Generator, InterfaceStyle};
-use quote::quote;
+use progenitor::{GenerationSettings, Generator, HooksMode, InterfaceStyle};
 use std::process::Command;
 
 fn main() {
@@ -7,28 +6,16 @@ fn main() {
     let file = std::fs::File::open(src).expect("Could not open openapi spec file");
 
     let spec = serde_yaml::from_reader(file).expect("Could not parse openapi json file");
-    let mut generator = Generator::new(
-        GenerationSettings::new()
-            .with_interface(InterfaceStyle::Builder)
-            // Progenitor has an issue where
-            // an inner type MUST be set to use with_pre_hook_async
-            .with_inner_type(quote! { crate::ClientState })
-            .with_pre_hook_async(quote! {
-                |_, request: &mut reqwest::Request| {
-                    // Synchronously modify the request here (e.g., add headers)
-                    // to propagate OpenTelemetry context
-                    crate::inject_opentelemetry_context_into_request(request);
+    let mut settings = GenerationSettings::new();
+    settings
+        .with_interface(InterfaceStyle::Builder)
+        // Fail the build if the crate stops implementing `ClientHooks`, which
+        // propagates the trace context.
+        .with_hooks(HooksMode::Expected);
+    let generator = Generator::build(&settings, &spec).expect("Could not build generator");
 
-                    // Return immediately since we aren't using async functionality
-                    Box::pin(async { Ok::<_, Box<dyn std::error::Error>>(()) })
-                }
-            }),
-    );
-
-    let tokens = generator
-        .generate_tokens(&spec)
-        .expect("Could not generate tokens");
-    let ast = syn::parse2(tokens).unwrap();
+    let ast = syn::parse2(generator.generate_sdk().into_stream())
+        .expect("Could not parse the generated client");
     let content = format!("#![allow(clippy::all)]\n{}", prettyplease::unparse(&ast));
 
     let mut out_file = std::path::Path::new("src").to_path_buf();

@@ -13,7 +13,6 @@ mod tests {
     use bookapp_dal::{
         Book, BookCreateInput, BookRepository, BookRepositoryImpl, BookStatus, MIGRATOR,
     };
-    use dotenv::dotenv;
     use rdkafka::producer::FutureProducer;
     use serde_json::Value;
     use sqlx::PgPool;
@@ -30,7 +29,7 @@ mod tests {
 
     // Helper to setup a transactional test app
     async fn setup_transactional_test_app(pool: PgPool) -> axum::Router {
-        dotenv().ok();
+        dotenvy::dotenv().ok();
         let producer: FutureProducer = book_ingestion::create_producer().unwrap();
         let db_pools = DatabasePools {
             write_pool: Arc::new(pool.clone()),

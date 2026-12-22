@@ -25,7 +25,7 @@ receivers:
         enabled: true
 
 
-  kafkametrics:
+  kafka_metrics:
     brokers: kafka:9092
     protocol_version: 2.0.0
     scrapers:
@@ -48,7 +48,7 @@ receivers:
       max_idle: 2
       max_open: 2
 
-  sqlquery/metrics:
+  sql_query/metrics:
     collection_interval: 10s
     datasource: "postgresql://postgres:password@db/bookapp?sslmode=disable"
     driver: postgres
@@ -60,14 +60,14 @@ receivers:
           - metric_name: bt.sql_books_count
             value_column: "count"
 
-  httpcheck/app:
+  http_check/app:
     targets:
       - endpoint: "http://app:8000/health"
         method: "GET"
     collection_interval: 10s
 
 processors:
-  resourcedetection:
+  resource_detection:
     detectors: [ env, system ]
 
   memory_limiter:
@@ -77,7 +77,7 @@ processors:
 
   #filter:
 
-  deltatocumulative:
+  delta_to_cumulative:
 
   resource/logs:
     attributes:
@@ -133,15 +133,15 @@ processors:
     timeout: 10s
 
 exporters:
-  otlphttp/metrics:
+  otlp_http/metrics:
     endpoint: http://127.0.0.1:9090/api/v1/otlp
     tls:
       insecure: true
-  otlphttp/traces:
+  otlp_http/traces:
     endpoint: http://127.0.0.1:4418
     tls:
       insecure: true
-  otlphttp/logs:
+  otlp_http/logs:
     endpoint: http://127.0.0.1:3100/otlp
     tls:
       insecure: true
@@ -152,7 +152,7 @@ exporters:
   debug/logs:
     verbosity: detailed
 
-#  otlphttp/axiom:
+#  otlp_http/axiom:
 #    compression: gzip
 #    endpoint: https://api.axiom.co
 #    headers:
@@ -179,9 +179,9 @@ connectors:
 
     spanevents:
       bt.span.event.count:
-        description: The number of span events originating from the bookapp/db module.
+        description: The number of span events originating from the data access layer.
         conditions:
-          - 'attributes["code.namespace"] == "bookapp::db"'
+          - 'attributes["code.module.name"] == "bookapp_dal::repository::book_repository"'
 
 
 service:
@@ -190,9 +190,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, resourcedetection, batch]
-      exporters: [exceptions, otlphttp/traces]
-      #exporters: [otlphttp/traces, otlphttp/axiom]
+      processors: [memory_limiter, resource_detection, batch]
+      exporters: [exceptions, otlp_http/traces]
+      #exporters: [otlp_http/traces, otlp_http/axiom]
 
     traces/count:
       receivers: [otlp]
@@ -204,31 +204,31 @@ service:
         - otlp
         - prometheus/collector
         - postgresql
-        - sqlquery/metrics
+        - sql_query/metrics
 #        - count
         - exceptions
-        - httpcheck/app
+        - http_check/app
       processors: [memory_limiter, batch]
-      exporters: [otlphttp/metrics]
+      exporters: [otlp_http/metrics]
 
     metrics/counts:
       receivers: [count]
-      processors: [deltatocumulative, batch]
-      exporters: [otlphttp/metrics]
+      processors: [delta_to_cumulative, batch]
+      exporters: [otlp_http/metrics]
 
     metrics/kafka:
-      receivers: [kafkametrics]
+      receivers: [kafka_metrics]
       processors: [memory_limiter,transform/metrics/kafka,batch]
-      exporters: [otlphttp/metrics]
+      exporters: [otlp_http/metrics]
       # Enable debugging
-      #exporters: [otlphttp/metrics, debug/metrics]
+      #exporters: [otlp_http/metrics, debug/metrics]
 
     metrics/docker:
       receivers: [docker_stats]
       processors: [memory_limiter,transform/metrics/docker_stats,batch]
-      exporters: [otlphttp/metrics]
+      exporters: [otlp_http/metrics]
 
     logs:
       receivers: [otlp]
-      processors: [memory_limiter,resourcedetection,resource/logs,transform/logs,attributes/logs,batch]
-      exporters: [otlphttp/logs, count]
+      processors: [memory_limiter,resource_detection,resource/logs,transform/logs,attributes/logs,batch]
+      exporters: [otlp_http/logs, count]

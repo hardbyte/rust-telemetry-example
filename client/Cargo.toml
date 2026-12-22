@@ -16,12 +16,11 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.151" }
 opentelemetry = { workspace = true}
 tracing-opentelemetry = { workspace = true }
-progenitor-client = { version = "0.14" }
+progenitor-client = { version = "0.17" }
 
 
 [build-dependencies]
-progenitor = {version = "0.14"}
-quote = "1.0.47"
+progenitor = {version = "0.17"}
 serde_yaml = { version = "0.9.34" }
 syn = { version = "3.0.5" }
 prettyplease = { version = "0.3.0" }

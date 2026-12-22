@@ -12,6 +12,6 @@ members = [
 axum = { version = "0.8.9" }
 tower = "0.5.3"
 reqwest = "0.13.4"
-opentelemetry = "0.32.0"
+opentelemetry = "0.33.1"
 tracing = { version = "0.1.44" }
-tracing-opentelemetry = { version = "0.33.0" }
+tracing-opentelemetry = { version = "0.34.0" }

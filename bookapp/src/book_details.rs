@@ -12,7 +12,9 @@ pub trait BookDetailsProvider: Send + Sync {
 
 /// Remote implementation of BookDetailsProvider that fetches data from the backend service
 #[derive(Debug)]
-pub struct RemoteBookDetailsProvider;
+pub struct RemoteBookDetailsProvider {
+    client: Client,
+}
 
 #[async_trait]
 impl BookDetailsProvider for RemoteBookDetailsProvider {
@@ -30,14 +32,19 @@ impl BookDetailsProvider for RemoteBookDetailsProvider {
 }
 
 impl RemoteBookDetailsProvider {
-    #[instrument(fields(book_id, otel.kind = "Client"))]
+    pub fn new(base_url: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            client: Client::new(base_url)?,
+        })
+    }
+
+    #[instrument(skip(self), fields(otel.kind = "Client"))]
     async fn get_book_details(
         &self,
         book_id: i32,
     ) -> Result<client::ResponseValue<client::types::Book>, Box<client::Error>> {
         // Fetch a single book detail using the progenitor generated client
-        let progenitor_client = Client::new("http://backend:8000", client::ClientState::default());
-        progenitor_client
+        self.client
             .get_book()
             .id(book_id)
             .send()

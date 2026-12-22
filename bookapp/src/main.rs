@@ -32,7 +32,11 @@ async fn health() -> Json<Value> {
     }))
 }
 
-fn router(db_pools: DatabasePools, producer: FutureProducer) -> Router {
+fn router(
+    db_pools: DatabasePools,
+    producer: FutureProducer,
+    book_details: Arc<dyn BookDetailsProvider>,
+) -> Router {
     // Create the ErrorInjectionConfigStore
     let error_injection_store = std::sync::Arc::new(
         error_injection_middleware::PostgresErrorInjectionConfigStore::new(
@@ -48,9 +52,7 @@ fn router(db_pools: DatabasePools, producer: FutureProducer) -> Router {
         // so `/books/{id}` requests would collapse to a bare `GET` span. With `nest`,
         // they correctly resolve to `GET /books/{id}`.
         .nest("/books", rest::book_service())
-        .layer(Extension(
-            Arc::new(RemoteBookDetailsProvider) as Arc<dyn BookDetailsProvider>
-        ))
+        .layer(Extension(book_details))
         .layer(Extension(producer))
         // Our custom error injection layer can inject errors
         // This layer itself can be traced - so needs to be added before our OtelAxumLayer
@@ -87,7 +89,7 @@ fn router(db_pools: DatabasePools, producer: FutureProducer) -> Router {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Load env vars
-    dotenv::dotenv().ok();
+    dotenvy::dotenv().ok();
     let enable_kafka_consumer =
         std::env::var("ENABLE_KAFKA_CONSUMER").unwrap_or_else(|_| "false".to_string()) == "true";
     let enable_kafka_producer =
@@ -124,7 +126,8 @@ async fn main() -> Result<()> {
         let producer: FutureProducer = book_ingestion::create_producer()?;
 
         // Build the application router
-        let app = router(db_pools, producer);
+        let book_details = Arc::new(RemoteBookDetailsProvider::new("http://backend:8000")?);
+        let app = router(db_pools, producer, book_details);
 
         // Start the server
         let listener = tokio::net::TcpListener::bind("0.0.0.0:8000").await?;
