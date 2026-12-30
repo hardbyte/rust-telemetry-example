@@ -10,7 +10,6 @@ priv const MIGRATIONS: [(i64, str); 3] = [
     (20250211025621, "enum-book-status"),
 ]
 priv const MIGRATION_TRIES: i64 = 5
-priv const QUEUE_VERSION: i64 = 20261230000000
 
 /// A setting that is missing or wrong.
 @derive(std.Show)
@@ -23,8 +22,6 @@ priv struct Settings {
     /// The service to ask about each book of a list, or none. It must not be this service itself, which
     /// answers one request at a time.
     priv details_url: Option<str>,
-    /// Whether this service takes books from the queue.
-    priv is_worker: bool,
     /// The usual level, such as `info,bookapp.db=debug`.
     priv levels: str,
 }
@@ -34,7 +31,6 @@ priv fn read_settings() -> Settings needs { std.sys.Env } fails { BadSetting } {
         database_url: std.sys.Env.var("DATABASE_URL") ?? fail BadSetting { name: "DATABASE_URL" },
         migrations: std.sys.Env.var("MIGRATIONS") ?? "../bookapp-dal/migrations",
         details_url: std.sys.Env.var("DETAILS_URL"),
-        is_worker: std.sys.Env.var("ENABLE_INGESTION") == .Some("true"),
         levels: std.sys.Env.var("LEVELS") ?? "info",
     }
 }
@@ -50,7 +46,6 @@ priv fn migrate(folder: str) needs { sql.Db, std.Log, std.sys.Clock, std.sys.Fs 
             up: std.sys.Fs.read_text("$folder/${version}_$name.sql")?,
         })
     }
-    all.push(sql.Migration { version: QUEUE_VERSION, name: "queue", up: QUEUE_TABLE })
     let tries = 1
     let applied: u64 = loop {
         match try sql.migrate(all) {
@@ -119,20 +114,16 @@ pub fn main() fails {
 
 priv fn run(settings: Settings, meters: Meters, signals: std.sys.SignalWatcher) needs {
     http.Client, sql.Db, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random,
-    std.sys.Signals, std.tasks.Tasks,
+    std.sys.Signals,
 } fails { http.RouteConflict, sql.Error, std.Malformed, std.sys.IoError } {
     migrate(settings.migrations)?
     let listener = http.listen_on(http.ANY_ADDR, PORT)?
     defer { std.sys.Net.close(move listener) ?? () }
-    scope {
-        let worker = fork { if settings.is_worker { run_ingestion() } }
-        defer { std.tasks.Task.cancel(move worker) }
-        std.Log.log(.Info, "bookapp", "Starting webserver", [.Uint("port", PORT.to_u64())])
-        provide { Routes(settings.details_url) } {
-            provide { Observe(meters) } {
-                http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
-            }
+    std.Log.log(.Info, "bookapp", "Starting webserver", [.Uint("port", PORT.to_u64())])
+    provide { AwaJobs, Routes(settings.details_url) } {
+        provide { Observe(meters) } {
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
         }
-        std.Log.log(.Info, "bookapp", "Stopped the webserver")
     }
+    std.Log.log(.Info, "bookapp", "Stopped the webserver")
 }

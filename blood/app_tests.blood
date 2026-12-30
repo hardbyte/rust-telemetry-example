@@ -6,9 +6,18 @@ priv const TABLES: str =
     CREATE TABLE error_injection_config (id integer PRIMARY KEY, endpoint_pattern text NOT NULL,
         http_method text NOT NULL, error_rate double precision NOT NULL, error_code integer NOT NULL,
         error_message text);
-    CREATE TABLE book_ingestion (id integer PRIMARY KEY, book_id integer NOT NULL, traceparent text);
+    CREATE TABLE jobs (id integer PRIMARY KEY, queue text NOT NULL, kind text NOT NULL, args text NOT NULL, opts text NOT NULL);
     INSERT INTO books (title, author, status) VALUES ('Dune', 'Frank Herbert', 'available');"
 priv const CALLER: str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+/// Keeps the jobs in a table, as SQLite has no Awa.
+layer TableJobs: Jobs needs { sql.Db } {
+    fn add(tx: u64, queue: str, kind: str, args: str, opts: str) -> i64 fails { sql.Error } {
+        provide { sql.InTx(tx) } {
+            sql"INSERT INTO jobs (queue, kind, args, opts) VALUES ($queue, $kind, $args, $opts) RETURNING id".scalar<i64>()?
+        }
+    }
+}
 
 priv fn text(response: http.Response) -> str {
     match response.body { .Text(text) => text.clone(), _ => "" }
@@ -18,7 +27,7 @@ test "a book can be added, read, changed and deleted" {
     provide { std.sys.Clock.Live, std.sys.Random.Live } {
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
             sql.exec_script(TABLES)?
-            provide { Routes(.Some("http://backend")) } {
+            provide { TableJobs, Routes(.Some("http://backend")) } {
                 let added = http.call(.Post, "/books/add", "", "{\"title\": \"Emma\", \"author\": \"Jane Austen\"}")
                 assert added.status == 201 && text(added) == "2"
                 let read = http.call(.Get, "/books/2")
@@ -44,7 +53,7 @@ test "a request goes on with the trace of its caller, down to the other service"
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null, log.Ring(records) } {
             sql.exec_script(TABLES)?
             http.ClientStubCtrl.on_get("/books/1", 200, "{\"id\": 1, \"title\": \"\", \"author\": \"\", \"status\": \"Lost\"}")
-            provide { Routes(.Some("http://backend")) } {
+            provide { TableJobs, Routes(.Some("http://backend")) } {
                 provide { Observe(meters) } {
                     let answer = http.call(.Get, "/books", "traceparent: $CALLER\r\n")
                     assert answer.status == 200
@@ -69,7 +78,7 @@ test "an error is injected into what its pattern matches" {
         defer meters.close()
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
             sql.exec_script(TABLES)?
-            provide { Routes(.Some("http://backend")) } {
+            provide { TableJobs, Routes(.Some("http://backend")) } {
                 provide { Observe(meters) } {
                     let input = "{\"endpoint_pattern\": \"/books/{id}\", \"http_method\": \"GET\", \"error_rate\": 1.0, \"error_code\": 503, \"error_message\": \"Injected\"}"
                     assert http.call(.Post, "/error-injection", "", input).status == 200
@@ -119,8 +128,33 @@ test "a service that has no other one to ask lists its books all the same" {
     provide { std.sys.Clock.Live, std.sys.Random.Live } {
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
             sql.exec_script(TABLES)?
-            provide { Routes(.None) } { assert http.call(.Get, "/books").status == 200 }
+            provide { TableJobs, Routes(.None) } { assert http.call(.Get, "/books").status == 200 }
             assert http.ClientStubCtrl.requests().is_empty()
+        }
+    }
+}
+
+test "a book and its job are added together, with the trace of the request" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let meters = Meters.new()?
+        defer meters.close()
+        let records = log.Ring.Buffer.new(100)
+        defer records.close()
+        provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null, log.Ring(records) } {
+            sql.exec_script(TABLES)?
+            let emma = "{\"title\": \"Emma\", \"author\": \"Jane Austen\"}"
+            provide { TableJobs, Routes(.None) } {
+                provide { Observe(meters) } {
+                    assert http.call(.Post, "/books/add", "traceparent: $CALLER\r\n", emma).status == 201
+                    assert sql"SELECT args FROM jobs WHERE queue = 'book_ingestion' AND kind = 'ingest_book'".scalar<str>()? == "{\"book_id\":2}"
+                    let opts = sql"SELECT opts FROM jobs".scalar<str>()?
+                    assert opts.contains("\"awa:traceparent\": \"00-0af7651916cd43dd8448eb211c80319c-")
+
+                    sql.exec_script("DROP TABLE jobs")?
+                    assert http.call(.Post, "/books/add", "", emma).status == 500
+                    assert sql"SELECT count(*) FROM books".scalar<i64>()? == 2
+                }
+            }
         }
     }
 }

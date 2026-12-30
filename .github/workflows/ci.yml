@@ -12,7 +12,7 @@ env:
 jobs:
   blood:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       BLOOD: 0.0.28
     steps:
@@ -30,8 +30,8 @@ jobs:
         blood lint
         blood test
 
-    - name: Build its image
-      run: docker build -f blood/Dockerfile .
+    - name: Build its images
+      run: docker compose -f docker-compose.yaml -f blood/compose.yaml build app ingestion
 
   test:
     runs-on: ubuntu-latest

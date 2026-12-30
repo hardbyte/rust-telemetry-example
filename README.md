@@ -19,7 +19,7 @@ This is a Cargo workspace with the following crates:
 - **`tests`**: Integration tests for end-to-end telemetry validation
 
 
-[`blood/`](blood/README.md) has the same app in the language Blood, which can run in place of the one in Rust.
+[`blood/`](blood/README.md) has the same app in the language Blood, which can run in place of the one in Rust. Its queue is [Awa](https://github.com/hardbyte/awa) in Postgres, with a worker in Rust in `blood/worker/`.
 
 ### Service and Data Flow
 ```mermaid

@@ -21,7 +21,7 @@ priv struct Health {
     priv service: str,
 }
 
-pub layer Routes(details_url: Option<str>): http.App needs { http.Client, sql.Db, std.Log } {
+pub layer Routes(details_url: Option<str>): http.App needs { http.Client, Jobs, sql.Db, std.Log } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", HEALTH)?
         b.add(.Get, "/books", LIST)?
@@ -44,7 +44,7 @@ pub layer Routes(details_url: Option<str>): http.App needs { http.Client, sql.Db
     }
 }
 
-priv fn answer(req: http.Request, details_url: Option<str>) -> http.Response needs { http.Client, sql.Db, std.Log } fails { http.Answered } {
+priv fn answer(req: http.Request, details_url: Option<str>) -> http.Response needs { http.Client, Jobs, sql.Db, std.Log } fails { http.Answered } {
     match req.route_id {
         LIST => get_all_books(details_url),
         GET => get_book(read_id(req)?),
@@ -134,12 +134,19 @@ priv fn remove_book(id: i32) -> http.Response needs { sql.Db, std.Log } {
     }
 }
 
-priv fn add_book(input: BookInput) -> http.Response needs { sql.Db, std.Log } {
+priv fn add_book(input: BookInput) -> http.Response needs { Jobs, sql.Db, std.Log } {
     let span = std.Log.span_at(.Info, REST, .None, "create_book")
     defer span.end()
-    let created: Result<i32, sql.Error> = try create_book(input)
-    if created is .Ok(id) { queue_ingestion(id) }
-    respond(201, "create_book", created)
+    respond(201, "create_book", try create_and_queue(input))
+}
+
+/// Adds the book and the job for it, or neither.
+priv fn create_and_queue(input: BookInput) -> i32 needs { Jobs, sql.Db, std.Log } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> i32 {
+        let id = provide { sql.InTx(tx.id()) } { create_book(input)? }
+        queue_ingestion(tx.id(), id)?
+        id
+    })?
 }
 
 priv fn add_books(inputs: Vec<BookInput>) -> http.Response needs { sql.Db, std.Log } {
