@@ -21,7 +21,7 @@ priv struct Health {
     priv service: str,
 }
 
-pub layer Routes(details_url: str): http.App needs { http.Client, sql.Db, std.Log } {
+pub layer Routes(details_url: Option<str>): http.App needs { http.Client, sql.Db, std.Log } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", HEALTH)?
         b.add(.Get, "/books", LIST)?
@@ -44,7 +44,7 @@ pub layer Routes(details_url: str): http.App needs { http.Client, sql.Db, std.Lo
     }
 }
 
-priv fn answer(req: http.Request, details_url: str) -> http.Response needs { http.Client, sql.Db, std.Log } fails { http.Answered } {
+priv fn answer(req: http.Request, details_url: Option<str>) -> http.Response needs { http.Client, sql.Db, std.Log } fails { http.Answered } {
     match req.route_id {
         LIST => get_all_books(details_url),
         GET => get_book(read_id(req)?),
@@ -91,12 +91,12 @@ priv fn refuse(status: u16, what: str, error: sql.Error) -> http.Response needs 
     http.Response.status(status)
 }
 
-priv fn get_all_books(details_url: str) -> http.Response needs { http.Client, sql.Db, std.Log } {
+priv fn get_all_books(details_url: Option<str>) -> http.Response needs { http.Client, sql.Db, std.Log } {
     let span = std.Log.span_at(.Info, REST, .None, "get_all_books")
     std.Log.log(.Info, REST, "Getting all books")
     match try find_books() {
         .Ok(books) => {
-            enrich_books(details_url, books)
+            if details_url is .Some(url) { enrich_books(url, books) }
             span.end_with(.Unset, [.Uint("num_books", books.len())])
             http.Response.json(200, books)
         },

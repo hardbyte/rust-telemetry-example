@@ -30,6 +30,9 @@ jobs:
         blood lint
         blood test
 
+    - name: Build its image
+      run: docker build -f blood/Dockerfile .
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 25

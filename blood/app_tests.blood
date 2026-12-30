@@ -18,7 +18,7 @@ test "a book can be added, read, changed and deleted" {
     provide { std.sys.Clock.Live, std.sys.Random.Live } {
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
             sql.exec_script(TABLES)?
-            provide { Routes("http://backend") } {
+            provide { Routes(.Some("http://backend")) } {
                 let added = http.call(.Post, "/books/add", "", "{\"title\": \"Emma\", \"author\": \"Jane Austen\"}")
                 assert added.status == 201 && text(added) == "2"
                 let read = http.call(.Get, "/books/2")
@@ -44,7 +44,7 @@ test "a request goes on with the trace of its caller, down to the other service"
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null, log.Ring(records) } {
             sql.exec_script(TABLES)?
             http.ClientStubCtrl.on_get("/books/1", 200, "{\"id\": 1, \"title\": \"\", \"author\": \"\", \"status\": \"Lost\"}")
-            provide { Routes("http://backend") } {
+            provide { Routes(.Some("http://backend")) } {
                 provide { Observe(meters) } {
                     let answer = http.call(.Get, "/books", "traceparent: $CALLER\r\n")
                     assert answer.status == 200
@@ -69,7 +69,7 @@ test "an error is injected into what its pattern matches" {
         defer meters.close()
         provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
             sql.exec_script(TABLES)?
-            provide { Routes("http://backend") } {
+            provide { Routes(.Some("http://backend")) } {
                 provide { Observe(meters) } {
                     let input = "{\"endpoint_pattern\": \"/books/{id}\", \"http_method\": \"GET\", \"error_rate\": 1.0, \"error_code\": 503, \"error_message\": \"Injected\"}"
                     assert http.call(.Post, "/error-injection", "", input).status == 200
@@ -105,5 +105,22 @@ test "the durations are sent with the names of OpenTelemetry" {
         assert point.count == 1 && point.bucket_counts[2] == 1
         let keys = [one.key.clone() for one in point.attributes]
         assert keys == ["http.request.method", "http.route", "http.response.status_code"]
+    }
+}
+
+test "an injected error always has the status of an answer" {
+    assert read_status(503) == 503
+    assert read_status(-1) == 500
+    assert read_status(100) == 500
+    assert read_status(70_000) == 500
+}
+
+test "a service that has no other one to ask lists its books all the same" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
+            sql.exec_script(TABLES)?
+            provide { Routes(.None) } { assert http.call(.Get, "/books").status == 200 }
+            assert http.ClientStubCtrl.requests().is_empty()
+        }
     }
 }

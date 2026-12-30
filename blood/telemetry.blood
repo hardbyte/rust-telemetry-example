@@ -144,7 +144,7 @@ pub layer Observe(meters: Meters): http.App needs { http.App, sql.Db, std.Log, s
         let is_injectable = !path.starts_with("/error-injection")
         let injected: Option<Injection> = if is_injectable { choose_injection(method, path) } else { .None }
         let response = match injected {
-            .Some(one) => http.Response.text(one.error_code.to_u16(), one.error_message ?? "Injected error"),
+            .Some(one) => http.Response.text(read_status(one.error_code), one.error_message ?? "Injected error"),
             .None => http.App.handle(mut req),
         }
         let status = response.status.to_u64()

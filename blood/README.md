@@ -37,11 +37,11 @@ The filter is around the exporter, so this decides what is sent to the collector
 
 ## What is different
 
-- Blood has no client for Kafka. The queue is a table, with the trace context in a column.
+- Blood has no client for Kafka. The queue is a table, with the trace context in a column. A message is lost if the service stops while it works on it.
 - `std.Log` has no links between spans. The work after a request goes on with the trace of that request, where the version in Rust starts a new one with a link.
 - `std.Log` has no kinds of spans. The app tells the kind in the attribute `otel.kind`, and the collector sets it, in `transform/traces/kind` of [otelcon-config.yaml](../telemetry-config/otelcon-config.yaml). Service graphs need it.
 - There is no Sentry.
-- The server answers one request at a time. The two services are separate processes, so they don't wait for each other in a circle.
+- The server answers one request at a time. So only `app` asks the other service about its books, as `DETAILS_URL` is set for it alone. In Rust, `backend` asks itself.
 
 ## Tests
 

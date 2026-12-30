@@ -92,3 +92,8 @@ pub fn is_match(pattern: str, path: str) -> bool {
     }
     true
 }
+
+/// The table takes any number, but not every number is the status of an answer.
+pub fn read_status(code: i32) -> u16 {
+    if code >= 200 && code <= 599 { code.to_u16() } else { 500 }
+}

@@ -20,7 +20,9 @@ priv struct Settings {
     priv database_url: str,
     /// Where the files with the migrations are.
     priv migrations: str,
-    priv details_url: str,
+    /// The service to ask about each book of a list, or none. It must not be this service itself, which
+    /// answers one request at a time.
+    priv details_url: Option<str>,
     /// Whether this service takes books from the queue.
     priv is_worker: bool,
     /// The usual level, such as `info,bookapp.db=debug`.
@@ -31,7 +33,7 @@ priv fn read_settings() -> Settings needs { std.sys.Env } fails { BadSetting } {
     Settings {
         database_url: std.sys.Env.var("DATABASE_URL") ?? fail BadSetting { name: "DATABASE_URL" },
         migrations: std.sys.Env.var("MIGRATIONS") ?? "../bookapp-dal/migrations",
-        details_url: std.sys.Env.var("DETAILS_URL") ?? "http://backend:8000",
+        details_url: std.sys.Env.var("DETAILS_URL"),
         is_worker: std.sys.Env.var("ENABLE_INGESTION") == .Some("true"),
         levels: std.sys.Env.var("LEVELS") ?? "info",
     }
