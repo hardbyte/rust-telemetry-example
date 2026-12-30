@@ -1,0 +1,109 @@
+/// The routes, on a database in memory. What needs Postgres is in the integration tests.
+namespace bookapp
+
+priv const TABLES: str =
+    "CREATE TABLE books (id integer PRIMARY KEY, title text NOT NULL, author text NOT NULL, status text NOT NULL);
+    CREATE TABLE error_injection_config (id integer PRIMARY KEY, endpoint_pattern text NOT NULL,
+        http_method text NOT NULL, error_rate double precision NOT NULL, error_code integer NOT NULL,
+        error_message text);
+    CREATE TABLE book_ingestion (id integer PRIMARY KEY, book_id integer NOT NULL, traceparent text);
+    INSERT INTO books (title, author, status) VALUES ('Dune', 'Frank Herbert', 'available');"
+priv const CALLER: str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+priv fn text(response: http.Response) -> str {
+    match response.body { .Text(text) => text.clone(), _ => "" }
+}
+
+test "a book can be added, read, changed and deleted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
+            sql.exec_script(TABLES)?
+            provide { Routes("http://backend") } {
+                let added = http.call(.Post, "/books/add", "", "{\"title\": \"Emma\", \"author\": \"Jane Austen\"}")
+                assert added.status == 201 && text(added) == "2"
+                let read = http.call(.Get, "/books/2")
+                assert text(read) == "{\"id\":2,\"title\":\"Emma\",\"author\":\"Jane Austen\",\"status\":\"Available\"}"
+                let lost = "{\"title\": \"Emma\", \"author\": \"Jane Austen\", \"status\": \"Lost\"}"
+                assert http.call(.Patch, "/books/2", "", lost).status == 200
+                assert text(http.call(.Get, "/books/2")).contains("Lost")
+                assert http.call(.Delete, "/books/2").status == 200
+                assert http.call(.Delete, "/books/2").status == 404
+                assert http.call(.Get, "/books/2").status == 404
+                assert http.call(.Get, "/books/two").status == 400
+            }
+        }
+    }
+}
+
+test "a request goes on with the trace of its caller, down to the other service" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let meters = Meters.new()?
+        defer meters.close()
+        let records = log.Ring.Buffer.new(100)
+        defer records.close()
+        provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null, log.Ring(records) } {
+            sql.exec_script(TABLES)?
+            http.ClientStubCtrl.on_get("/books/1", 200, "{\"id\": 1, \"title\": \"\", \"author\": \"\", \"status\": \"Lost\"}")
+            provide { Routes("http://backend") } {
+                provide { Observe(meters) } {
+                    let answer = http.call(.Get, "/books", "traceparent: $CALLER\r\n")
+                    assert answer.status == 200
+                    assert (answer.header("traceparent") ?? "").starts_with("00-0af7651916cd43dd8448eb211c80319c-")
+                }
+            }
+            let asked = http.ClientStubCtrl.requests()
+            assert asked.len() == 1
+            assert (asked[0].headers.get("traceparent") ?? "").starts_with("00-0af7651916cd43dd8448eb211c80319c-")
+        }
+        let names = [one.msg.clone() for one in records.drain() if one.kind == .SpanEnd]
+        assert names == [
+            "error_injection_middleware", "get_all_books_from_db", "GET /books/{id}", "enrich_book_details",
+            "get_all_books", "GET /books",
+        ]
+    }
+}
+
+test "an error is injected into what its pattern matches" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let meters = Meters.new()?
+        defer meters.close()
+        provide { sql.sqlite.Memory, http.Client.Stub(.empty()), std.Log.Null } {
+            sql.exec_script(TABLES)?
+            provide { Routes("http://backend") } {
+                provide { Observe(meters) } {
+                    let input = "{\"endpoint_pattern\": \"/books/{id}\", \"http_method\": \"GET\", \"error_rate\": 1.0, \"error_code\": 503, \"error_message\": \"Injected\"}"
+                    assert http.call(.Post, "/error-injection", "", input).status == 200
+                    let refused = http.call(.Get, "/books/1")
+                    assert refused.status == 503 && text(refused) == "Injected"
+                    assert http.call(.Get, "/books").status == 200
+                    assert http.call(.Delete, "/error-injection/1").status == 204
+                    assert http.call(.Get, "/books/1").status == 200
+                }
+            }
+        }
+    }
+}
+
+test "a pattern matches whole parts of a path" {
+    assert is_match("/books/{id}", "/books/7")
+    assert is_match("/books", "/books")
+    assert !is_match("/books/{id}", "/books")
+    assert !is_match("/books/{id}", "/books/")
+    assert !is_match("/books/{id}", "/books/7/pages")
+}
+
+test "the durations are sent with the names of OpenTelemetry" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let meters = Meters.new()?
+        defer meters.close()
+        meters.duration.observe(["GET", "/books", "200"], 0.02)?
+        let request = meters.request(otel.Resource {})?
+        let metric = request.resource_metrics[0].scope_metrics[0].metrics[0]
+        assert metric.name == "http.server.request.duration" && metric.unit == "s"
+        let .Histogram(histogram) = metric.data else { assert false; return }
+        let point = histogram.data_points[0]
+        assert point.count == 1 && point.bucket_counts[2] == 1
+        let keys = [one.key.clone() for one in point.attributes]
+        assert keys == ["http.request.method", "http.route", "http.response.status_code"]
+    }
+}

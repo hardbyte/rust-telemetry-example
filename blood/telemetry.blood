@@ -1,0 +1,159 @@
+/// What the book app tells of each request, and how its metrics get to the collector.
+namespace bookapp
+
+priv const SERVER: str = "bookapp.http"
+priv const EXPORT_EVERY_NS: u64 = 10_000_000_000
+priv const DURATION_BUCKETS: [f64; 11] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+
+/// The app's own metrics. Those of spans are made by the collector.
+pub struct Meters {
+    priv registry: metrics.Registry,
+    priv duration: metrics.HistogramVec,
+    priv start_unix_ns: u64,
+}
+
+pub fn Meters.new() -> Meters needs { std.sys.Clock } fails { metrics.Error } {
+    let duration = metrics.HistogramVec.new(
+        ["http_request_method", "http_route", "http_response_status_code"],
+        DURATION_BUCKETS,
+    )?
+    errdefer duration.close()
+    let registry = metrics.Registry.new()
+    errdefer registry.close()
+    registry.register_histogram_vec("http_server_request_duration", "Duration of HTTP server requests.", duration)?
+    Meters { registry, duration, start_unix_ns: wall_ns() }
+}
+
+pub fn Meters.close(move meters: Meters) {
+    let Meters { registry, duration, .. } = move meters
+    registry.close()
+    duration.close()
+}
+
+/// The name in OpenTelemetry's conventions. The package `metrics` takes only those of Prometheus,
+/// which have no dots.
+priv fn dotted(name: str) -> str { name.replace("_code", "\u{0}").replace("_", ".").replace("\u{0}", "_code") }
+
+pub fn Meters.request(meters: Meters, resource: otel.Resource) -> otel.ExportMetricsRequest needs {
+    std.sys.Clock,
+} fails { otel.Error } {
+    let now_ns = wall_ns()
+    let made: Vec<otel.Metric> = []
+    for family in meters.registry.gather() {
+        let points: Vec<otel.HistogramDataPoint> = []
+        for sample in family.histograms {
+            let seen = sample.snapshot
+            let point = otel.HistogramDataPoint.from_cumulative(
+                seen.bounds,
+                seen.cumulative_counts[..seen.bounds.len()],
+                seen.count,
+                now_ns,
+                .Some(seen.sum),
+            )?
+            point.start_time_unix_nano = meters.start_unix_ns
+            for label in sample.labels { point.attributes.push(otel.Attribute.str(dotted(label.name), label.value)) }
+            points.push(point)
+        }
+        if points.is_empty() { continue }
+        made.push(otel.Metric {
+            name: dotted(family.name),
+            description: family.help.clone(),
+            unit: "s",
+            data: .Histogram(otel.Histogram { data_points: points, aggregation_temporality: .Cumulative }),
+        })
+    }
+    otel.ExportMetricsRequest {
+        resource_metrics: [otel.ResourceMetrics {
+            resource: resource.clone(),
+            scope_metrics: [otel.ScopeMetrics { scope: otel.Scope.new(SERVER), metrics: made }],
+        }],
+    }
+}
+
+priv fn wall_ns() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() }
+
+/// Sends the metrics while `body` runs, and once more after it.
+@inline
+pub fn export_meters<R: ?Discard>(
+    meters: Meters,
+    resource: otel.Resource,
+    config: otel.http.Config,
+    body: () -> R from { body } fails E,
+) -> R needs { http.Client, std.Log, std.sys.Clock, std.tasks.Tasks } fails E {
+    scope {
+        let worker = fork {
+            loop {
+                try { std.tasks.sleep(std.time.nanos(EXPORT_EVERY_NS))? } catch { std.tasks.Cancelled {} => break }
+                export_once(meters, resource, config)
+            }
+        }
+        defer {
+            std.tasks.Task.cancel(move worker)
+            export_once(meters, resource, config)
+        }
+        body()?
+    }
+}
+
+pub fn export_once(meters: Meters, resource: otel.Resource, config: otel.http.Config) needs {
+    http.Client, std.Log, std.sys.Clock,
+} {
+    match try meters.request(resource) {
+        .Ok(request) => {
+            let exporter = otel.http.Exporter.new(otel.http.Config {
+                endpoint: config.endpoint.clone(),
+                headers: config.headers.clone(),
+                compression: config.compression,
+                timeout: config.timeout,
+            })
+            try { let _ = exporter.export_metrics(request)? } catch {
+                otel.http.Error.Transport { message, .. } =>
+                    std.Log.log(.Warn, SERVER, "Can't send the metrics", [.Str("error", message)]),
+                _ => std.Log.log(.Warn, SERVER, "Can't send the metrics"),
+            }
+        },
+        .Err(error) => {
+            let why = "$error"
+            std.Log.log(.Warn, SERVER, "Can't encode the metrics", [.Str("error", why)])
+        },
+    }
+}
+
+/// Around the routes: a span for each request, which goes on with the trace of the caller, the errors
+/// to inject, and the duration. There is none of it for `/health`.
+pub layer Observe(meters: Meters): http.App needs { http.App, sql.Db, std.Log, std.sys.Clock, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_lossy(req.path())
+        if path == "/health" { return http.App.handle(mut req) }
+        let start_ns = std.sys.Clock.now()
+        let method = req.method().name()
+        let route = match req.route_pattern() { .Some(pattern) => pattern.to_owned(), .None => "unmatched" }
+        let parent: Option<std.log.SpanContext> = match req.header("traceparent") {
+            .Some(text) => std.log.SpanContext.parse_traceparent(text),
+            .None => .None,
+        }
+        let span = std.Log.span_at(.Info, SERVER, parent, "$method $route", [
+            .Str("otel.kind", "server"),
+            .Str("http.request.method", method),
+            .Str("http.route", route),
+            .Str("url.path", path),
+        ])
+        let context = span.context()
+        let is_injectable = !path.starts_with("/error-injection")
+        let injected: Option<Injection> = if is_injectable { choose_injection(method, path) } else { .None }
+        let response = match injected {
+            .Some(one) => http.Response.text(one.error_code.to_u16(), one.error_message ?? "Injected error"),
+            .None => http.App.handle(mut req),
+        }
+        let status = response.status.to_u64()
+        span.end_with(if status >= 500 { .Error } else { .Unset }, [.Uint("http.response.status_code", status)])
+        let seconds = (std.sys.Clock.now() - start_ns).to_f64() / 1e9
+        meters.duration.observe([method, route, "$status"], seconds) ?? ()
+        match context {
+            .Some(ctx) => response.with_header("traceparent", ctx.to_traceparent()),
+            .None => response,
+        }
+    }
+}

@@ -1,0 +1,136 @@
+/// The book app in Blood: the same routes, tables and telemetry as the version in Rust.
+namespace bookapp
+
+pub const PORT: u16 = 8000
+
+/// In the order in which the version in Rust runs them.
+priv const MIGRATIONS: [(i64, str); 3] = [
+    (202410071120, "configurable_errors"),
+    (20240129174649, "initial"),
+    (20250211025621, "enum-book-status"),
+]
+priv const MIGRATION_TRIES: i64 = 5
+priv const QUEUE_VERSION: i64 = 20261230000000
+
+/// A setting that is missing or wrong.
+@derive(std.Show)
+pub struct BadSetting { pub name: str }
+
+priv struct Settings {
+    priv database_url: str,
+    /// Where the files with the migrations are.
+    priv migrations: str,
+    priv details_url: str,
+    /// Whether this service takes books from the queue.
+    priv is_worker: bool,
+    /// The usual level, such as `info,bookapp.db=debug`.
+    priv levels: str,
+}
+
+priv fn read_settings() -> Settings needs { std.sys.Env } fails { BadSetting } {
+    Settings {
+        database_url: std.sys.Env.var("DATABASE_URL") ?? fail BadSetting { name: "DATABASE_URL" },
+        migrations: std.sys.Env.var("MIGRATIONS") ?? "../bookapp-dal/migrations",
+        details_url: std.sys.Env.var("DETAILS_URL") ?? "http://backend:8000",
+        is_worker: std.sys.Env.var("ENABLE_INGESTION") == .Some("true"),
+        levels: std.sys.Env.var("LEVELS") ?? "info",
+    }
+}
+
+/// Both services do this as they start. The one that is too late for a step finds it done when it
+/// tries again.
+priv fn migrate(folder: str) needs { sql.Db, std.Log, std.sys.Clock, std.sys.Fs } fails { sql.Error, std.Malformed, std.sys.IoError } {
+    let all: Vec<sql.Migration> = []
+    for (version, name) in MIGRATIONS {
+        all.push(sql.Migration {
+            version,
+            name: name.clone(),
+            up: std.sys.Fs.read_text("$folder/${version}_$name.sql")?,
+        })
+    }
+    all.push(sql.Migration { version: QUEUE_VERSION, name: "queue", up: QUEUE_TABLE })
+    let tries = 1
+    let applied: u64 = loop {
+        match try sql.migrate(all) {
+            .Ok(applied) => break applied,
+            .Err(error) => { if tries == MIGRATION_TRIES { fail error } },
+        }
+        tries += 1
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    std.Log.log(.Info, "bookapp", "Migrated the database", [.Uint("applied", applied)])
+}
+
+pub fn main() fails {
+    BadSetting, hitari.BadLevels, http.RouteConflict, metrics.Error, otel.Error, otel.http.Error, sql.Error,
+    std.Malformed, std.sys.IoError,
+} {
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        std.Log.Null,
+        // Each output takes any level, as Hītari's filter decides.
+        log.Stderr(log.Stderr.Config { format: .Json, min_level: .Trace }),
+        tls.Disabled,
+        crypto.Unaudited,
+        http.DnsLookup,
+        // The other service and the collector are in the same network, and have no certificates.
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+    } {
+        // Before anything starts a thread, which would end the process at a signal otherwise.
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        let settings = read_settings()?
+        let dial = hitari.Dial.new(std.sys.Env.var("OTEL_SERVICE_NAME") ?? "bookapp", settings.levels)?
+        defer dial.close()
+        let sink = otel.http.LogSink.Config.from_env()?
+        sink.min_level = .Trace
+        let resource = otel.resource_from_env()
+        let metrics_to = otel.http.Config.from_env(.Metrics)?
+        let queue = otel.http.Queue.new(8192)?
+        defer queue.close()
+        let meters = Meters.new()?
+        defer meters.close()
+        let pool = sql.pg.Pool.open_url(settings.database_url)?
+        defer pool.close()
+        otel.http.with_worker(queue, sink) { =>
+            hitari.follow(dial) { =>
+                export_meters(meters, resource, metrics_to) { =>
+                    // The filter is around the exporter, so it decides what is sent.
+                    provide { otel.http.LogSink(queue, sink.min_level) } {
+                        provide { hitari.Filter(dial) } {
+                            provide { sql.pg.Pooled(pool) } { run(settings, meters, signals)? }
+                        }
+                    }
+                }
+            }
+        }?
+        if queue.dropped() + queue.failed() > 0 {
+            std.Log.log(.Warn, "bookapp", "Some logs or spans were not sent", [
+                .Uint("dropped", queue.dropped()),
+                .Uint("failed", queue.failed()),
+                .Str("error", queue.last_error() ?? ""),
+            ])
+        }
+    }
+}
+
+priv fn run(settings: Settings, meters: Meters, signals: std.sys.SignalWatcher) needs {
+    http.Client, sql.Db, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random,
+    std.sys.Signals, std.tasks.Tasks,
+} fails { http.RouteConflict, sql.Error, std.Malformed, std.sys.IoError } {
+    migrate(settings.migrations)?
+    let listener = http.listen_on(http.ANY_ADDR, PORT)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    scope {
+        let worker = fork { if settings.is_worker { run_ingestion() } }
+        defer { std.tasks.Task.cancel(move worker) }
+        std.Log.log(.Info, "bookapp", "Starting webserver", [.Uint("port", PORT.to_u64())])
+        provide { Routes(settings.details_url) } {
+            provide { Observe(meters) } {
+                http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+            }
+        }
+        std.Log.log(.Info, "bookapp", "Stopped the webserver")
+    }
+}

@@ -1,0 +1,18 @@
+# Runs the book app in Blood in place of the one in Rust. From the folder above:
+#   docker compose -f docker-compose.yaml -f blood/compose.yaml up --build app backend telemetry
+services:
+  app:
+    build: &build
+      context: .
+      dockerfile: blood/Dockerfile
+    environment: &environment
+      DATABASE_URL: "postgres://postgres:password@db:5432/bookapp"
+      # Blood's exporter that takes logs speaks HTTP.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4318
+      HITARI_URL: ${HITARI_URL:-}
+      LEVELS: ${LEVELS:-info}
+  backend:
+    build: *build
+    environment:
+      <<: *environment
+      ENABLE_INGESTION: "true"

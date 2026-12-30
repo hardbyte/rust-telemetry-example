@@ -10,6 +10,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  blood:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BLOOD: 0.0.28
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install Blood
+      run: |
+        curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh" | sh -s -- --version "$BLOOD"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    - name: Check and test the book app in Blood
+      working-directory: blood
+      run: |
+        blood check --all-errors
+        blood lint
+        blood test
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 25

@@ -1,0 +1,84 @@
+/// Work that is done after a book was added, by whichever service takes it from the queue.
+///
+/// The queue is a table, as Blood has no client for Kafka. As a message in Kafka has headers, a row
+/// has the trace context of the request that added it.
+namespace bookapp
+
+priv const INGESTION: str = "bookapp.ingestion"
+priv const LOOK_EVERY_MS: i64 = 500
+
+pub const QUEUE_TABLE: str =
+    "CREATE TABLE book_ingestion (id bigserial PRIMARY KEY, book_id integer NOT NULL, traceparent text)"
+
+@derive(sql.Row)
+priv struct Message {
+    priv book_id: i32,
+    priv traceparent: Option<str>,
+}
+
+pub fn queue_ingestion(book_id: i32) needs { sql.Db, std.Log } {
+    let id = book_id.to_i64()
+    let span = std.Log.span_at(.Info, INGESTION, .None, "queue_background_ingestion_task", [
+        .Str("otel.kind", "producer"),
+        .Str("messaging.destination.name", "book_ingestion"),
+        .Int("book_id", id),
+    ])
+    let traceparent: Option<str> = match span.context() { .Some(ctx) => .Some(ctx.to_traceparent()), .None => .None }
+    let sent: Result<i64, sql.Error> = try {
+        sql"INSERT INTO book_ingestion (book_id, traceparent) VALUES ($book_id, $traceparent)".exec()?
+    }
+    match sent {
+        .Ok(_) => std.Log.log(.Info, INGESTION, "Queued the book", [.Int("book_id", id)]),
+        .Err(error) => {
+            let why = "$error"
+            std.Log.log(.Error, INGESTION, "Failed to queue the book", [.Int("book_id", id), .Str("error", why)])
+            span.mark_error()
+        },
+    }
+    span.end()
+}
+
+/// Works until its scope is cancelled.
+pub fn run_ingestion() needs { sql.Db, std.Log, std.tasks.Tasks } {
+    loop {
+        let is_worked: Result<bool, sql.Error> = try ingest_one()
+        let is_more = match is_worked {
+            .Ok(is_worked) => is_worked,
+            .Err(error) => {
+                let why = "$error"
+                std.Log.log(.Error, INGESTION, "Can't read the queue", [.Str("error", why)])
+                false
+            },
+        }
+        let pause = if is_more { 0 } else { LOOK_EVERY_MS }
+        try { std.tasks.sleep(std.time.millis(pause))? } catch { std.tasks.Cancelled {} => break }
+    }
+}
+
+/// Returns whether there was a message.
+pub fn ingest_one() -> bool needs { sql.Db, std.Log } fails { sql.Error } {
+    // Two services never take the same row.
+    let taken = sql"DELETE FROM book_ingestion WHERE id = (SELECT id FROM book_ingestion ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING book_id, traceparent"
+        .returning_opt<Message>()?
+    let .Some(message) = taken else { return false }
+    let id = message.book_id.to_i64()
+    // `std.Log` has no links between spans. So this goes on with the trace of the request, where the
+    // version in Rust starts one of its own, with a link.
+    let parent: Option<std.log.SpanContext> = match message.traceparent {
+        .Some(text) => std.log.SpanContext.parse_traceparent(text),
+        .None => .None,
+    }
+    let span = std.Log.span_at(.Info, INGESTION, parent, "book_ingestion", [
+        .Str("otel.kind", "consumer"),
+        .Str("messaging.destination.name", "book_ingestion"),
+        .Int("book_id", id),
+    ])
+    defer span.end()
+    errdefer span.mark_error()
+    std.Log.log(.Info, INGESTION, "Processing book ingestion message", [.Int("book_id", id)])
+    match find_book(message.book_id)? {
+        .Some(book) => std.Log.log(.Info, INGESTION, "Ingested the book", [.Int("book_id", id), .Str("title", book.title)]),
+        .None => std.Log.log(.Warn, INGESTION, "The book is gone", [.Int("book_id", id)]),
+    }
+    true
+}
