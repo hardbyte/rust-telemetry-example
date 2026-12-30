@@ -1,0 +1,20 @@
+[package]
+name = "ingestion-worker"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bookapp-dal = { path = "../../bookapp-dal" }
+
+anyhow = "1.0.104"
+awa = { version = "=0.7.0-rc.3", features = ["anyhow"] }
+opentelemetry = { workspace = true }
+opentelemetry-appender-tracing = "0.33.1"
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["grpc-tonic", "logs", "metrics", "trace"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["logs", "metrics", "trace"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "signal"] }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }

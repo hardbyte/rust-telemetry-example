@@ -1,0 +1,99 @@
+/// Errors that are made on purpose, as the table `error_injection_config` says.
+namespace bookapp
+
+@derive(std.Json, std.Show, sql.Row)
+pub struct Injection {
+    pub id: i32,
+    /// Such as `/books/{id}`.
+    pub endpoint_pattern: str,
+    pub http_method: str,
+    /// From 0 to 1.
+    pub error_rate: f64,
+    pub error_code: i32,
+    pub error_message: Option<str>,
+}
+
+@derive(std.Json)
+pub struct InjectionInput {
+    pub endpoint_pattern: str,
+    pub http_method: str,
+    pub error_rate: f64,
+    pub error_code: i32,
+    pub error_message: Option<str> = .None,
+}
+
+priv const INJECTION: str = "bookapp.error_injection"
+
+pub fn list_injections() -> Vec<Injection> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, endpoint_pattern, http_method, error_rate, error_code, error_message FROM error_injection_config ORDER BY id LIMIT 1000"
+        .query_as<Injection>()?
+}
+
+pub fn create_injection(input: InjectionInput) -> Injection needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO error_injection_config (endpoint_pattern, http_method, error_rate, error_code, error_message) VALUES (${input.endpoint_pattern}, ${input.http_method}, ${input.error_rate}, ${input.error_code}, ${input.error_message}) RETURNING id, endpoint_pattern, http_method, error_rate, error_code, error_message"
+        .returning_one<Injection>()?
+}
+
+pub fn update_injection(id: i32, input: InjectionInput) -> Option<Injection> needs { sql.Db } fails { sql.Error } {
+    sql"UPDATE error_injection_config SET endpoint_pattern = ${input.endpoint_pattern}, http_method = ${input.http_method}, error_rate = ${input.error_rate}, error_code = ${input.error_code}, error_message = ${input.error_message} WHERE id = $id RETURNING id, endpoint_pattern, http_method, error_rate, error_code, error_message"
+        .returning_opt<Injection>()?
+}
+
+pub fn delete_injection(id: i32) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM error_injection_config WHERE id = $id".exec()?
+}
+
+/// The error for this request, if it is to get one.
+pub fn choose_injection(method: str, path: str) -> Option<Injection> needs { sql.Db, std.Log, std.sys.Random } {
+    let span = std.Log.span_at(.Info, INJECTION, .None, "error_injection_middleware", [
+        .Str("method", method),
+        .Str("path", path),
+    ])
+    let found: Result<Vec<Injection>, sql.Error> = try {
+        sql"SELECT id, endpoint_pattern, http_method, error_rate, error_code, error_message FROM error_injection_config WHERE http_method = $method ORDER BY id LIMIT 100"
+            .query_as<Injection>()?
+    }
+    let chosen: Option<Injection> = match move found {
+        .Ok(all) => all.find({ one => is_match(one.endpoint_pattern, path) && draw() < one.error_rate }),
+        .Err(error) => {
+            // A request must not fail because this can't be read.
+            let why = "$error"
+            std.Log.log(.Warn, INJECTION, "Can't read the errors to inject", [.Str("error", why)])
+            .None
+        },
+    }
+    if chosen is .Some(one) {
+        std.Log.log(.Warn, INJECTION, "Injected an error", [
+            .Float("error_rate", one.error_rate),
+            .Int("error_code", one.error_code.to_i64()),
+        ])
+        span.mark_error()
+    }
+    span.end()
+    chosen
+}
+
+/// From 0 to 1, without 1.
+priv fn draw() -> f64 needs { std.sys.Random } {
+    let bytes: Option<Vec<u8>> = try std.sys.Random.bytes(4)
+    let drawn: u64 = 0
+    for byte in bytes ?? [0, 0, 0, 0] { drawn = drawn * 256 + byte.to_u64() }
+    drawn.to_f64() / 4_294_967_296.0
+}
+
+/// Whether `path` has the form of `pattern`, in which `{id}` stands for any one part.
+pub fn is_match(pattern: str, path: str) -> bool {
+    let wanted = pattern.split("/")
+    let parts = path.split("/")
+    if wanted.len() != parts.len() { return false }
+    for i in 0..wanted.len() {
+        let is_any = wanted[i].starts_with("{") && wanted[i].ends_with("}") && !parts[i].is_empty()
+        if !is_any && wanted[i] != parts[i] { return false }
+    }
+    true
+}
+
+/// The table takes any number, but not every number is the status of an answer.
+pub fn read_status(code: i32) -> u16 {
+    if code >= 200 && code <= 599 { code.to_u16() } else { 500 }
+}

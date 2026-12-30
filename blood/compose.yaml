@@ -1,0 +1,53 @@
+# Runs the book app in Blood in place of the one in Rust. From the folder above:
+#   docker compose -f docker-compose.yaml -f blood/compose.yaml up --build app backend ingestion telemetry
+x-environment: &environment
+  DATABASE_URL: &database "postgres://postgres:password@db:5432/bookapp"
+  # Blood's exporter that takes logs speaks HTTP.
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4318
+  HITARI_URL: ${HITARI_URL:-}
+  LEVELS: ${LEVELS:-info}
+
+x-worker: &worker
+  profiles: [default, ci]
+  build:
+    context: .
+    dockerfile: blood/worker/Dockerfile
+  environment:
+    DATABASE_URL: *database
+    OTEL_SERVICE_NAME: ingestion
+    RUST_LOG: ${RUST_LOG:-info}
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4317
+
+# Without Kafka, which the version in Rust needs.
+x-ready: &ready
+  db:
+    condition: service_healthy
+  ingestion-migrate:
+    condition: service_completed_successfully
+
+services:
+  app:
+    build: &build
+      context: .
+      dockerfile: blood/Dockerfile
+    environment:
+      <<: *environment
+      DETAILS_URL: http://backend:8000
+    depends_on: !override
+      <<: *ready
+  backend:
+    build: *build
+    environment: *environment
+    depends_on: !override
+      <<: *ready
+
+  ingestion:
+    <<: *worker
+    depends_on: *ready
+  # Makes Awa's tables, which `app` needs before it can add a job.
+  ingestion-migrate:
+    <<: *worker
+    command: ["ingestion-worker", "migrate"]
+    depends_on:
+      db:
+        condition: service_healthy

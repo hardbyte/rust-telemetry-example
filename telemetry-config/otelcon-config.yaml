@@ -110,6 +110,19 @@ processors:
           - delete_key(resource.attributes, "host.name")
           - set(log.attributes["level"], log.severity_text)
 
+  # Blood's `std.Log` has no kinds of spans, so its version of the app tells the kind in an attribute.
+  # Service graphs and the metrics of spans need it.
+  transform/traces/kind:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(span.kind, SPAN_KIND_SERVER) where span.attributes["otel.kind"] == "server"
+          - set(span.kind, SPAN_KIND_CLIENT) where span.attributes["otel.kind"] == "client"
+          - set(span.kind, SPAN_KIND_PRODUCER) where span.attributes["otel.kind"] == "producer"
+          - set(span.kind, SPAN_KIND_CONSUMER) where span.attributes["otel.kind"] == "consumer"
+          - delete_key(span.attributes, "otel.kind")
+
   # To play nicer with prometheus we will add some extra labels to the metrics from the resource
   # attributes
   # https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/receiver/dockerstatsreceiver/documentation.md#resource-attributes
@@ -190,7 +203,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, resource_detection, batch]
+      processors: [memory_limiter, resource_detection, transform/traces/kind, batch]
       exporters: [exceptions, otlp_http/traces]
       #exporters: [otlp_http/traces, otlp_http/axiom]
 

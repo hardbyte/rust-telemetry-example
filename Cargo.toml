@@ -6,6 +6,7 @@ members = [
     "bookapp-dal",
     "tests",
     "preaggregated-metrics",
+    "blood/worker",
 ]
 
 [workspace.dependencies]

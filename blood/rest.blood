@@ -1,0 +1,156 @@
+/// The routes of the book app.
+namespace bookapp
+
+priv const REST: str = "bookapp.rest"
+
+priv const HEALTH: u32 = 0
+priv const LIST: u32 = 1
+priv const GET: u32 = 2
+priv const UPDATE: u32 = 3
+priv const DELETE: u32 = 4
+priv const ADD: u32 = 5
+priv const BULK_ADD: u32 = 6
+priv const LIST_INJECTIONS: u32 = 7
+priv const CREATE_INJECTION: u32 = 8
+priv const UPDATE_INJECTION: u32 = 9
+priv const DELETE_INJECTION: u32 = 10
+
+@derive(std.Json)
+priv struct Health {
+    priv status: str,
+    priv service: str,
+}
+
+pub layer Routes(details_url: Option<str>): http.App needs { http.Client, Jobs, sql.Db, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", HEALTH)?
+        b.add(.Get, "/books", LIST)?
+        b.add(.Get, "/books/{id}", GET)?
+        b.add(.Patch, "/books/{id}", UPDATE)?
+        b.add(.Delete, "/books/{id}", DELETE)?
+        b.add(.Post, "/books/add", ADD)?
+        b.add(.Post, "/books/bulk_add", BULK_ADD)?
+        b.add(.Get, "/error-injection", LIST_INJECTIONS)?
+        b.add(.Post, "/error-injection", CREATE_INJECTION)?
+        b.add(.Put, "/error-injection/{id}", UPDATE_INJECTION)?
+        b.add(.Delete, "/error-injection/{id}", DELETE_INJECTION)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match try answer(req, details_url) {
+            .Ok(response) => response,
+            .Err(http.Answered { answer }) => answer,
+        }
+    }
+}
+
+priv fn answer(req: http.Request, details_url: Option<str>) -> http.Response needs { http.Client, Jobs, sql.Db, std.Log } fails { http.Answered } {
+    match req.route_id {
+        LIST => get_all_books(details_url),
+        GET => get_book(read_id(req)?),
+        UPDATE => change_book(read_id(req)?, req.json<BookInput>()?),
+        DELETE => remove_book(read_id(req)?),
+        ADD => add_book(req.json<BookInput>()?),
+        BULK_ADD => add_books(req.json<Vec<BookInput>>()?),
+        LIST_INJECTIONS => respond(200, "list_configs", try list_injections()),
+        CREATE_INJECTION => respond(200, "create_config", try create_injection(req.json<InjectionInput>()?)),
+        UPDATE_INJECTION => respond_found("update_config", try update_injection(read_id(req)?, req.json<InjectionInput>()?)),
+        DELETE_INJECTION => match try delete_injection(read_id(req)?) {
+            .Ok(_) => http.Response.no_content(),
+            .Err(error) => refuse(500, "delete_config", error),
+        },
+        HEALTH => http.Response.json(200, Health { status: "healthy", service: "bookapp" }),
+        _ => http.unmatched_response(req) ?? http.Response.status(404),
+    }
+}
+
+priv fn read_id(req: http.Request) -> i32 fails { http.Answered } {
+    let text = req.param(0) ?? ""
+    let id: Option<i32> = try std.num.parse_i32(text)
+    id ?? fail http.Answered { answer: http.Response.text(400, "The id is not a number\n") }
+}
+
+priv fn respond<T: std.Json>(status: u16, what: str, result: Result<T, sql.Error>) -> http.Response needs { std.Log } {
+    match result {
+        .Ok(value) => http.Response.json(status, value),
+        .Err(error) => refuse(500, what, error),
+    }
+}
+
+priv fn respond_found<T: std.Json>(what: str, result: Result<Option<T>, sql.Error>) -> http.Response needs { std.Log } {
+    match result {
+        .Ok(.Some(value)) => http.Response.json(200, value),
+        .Ok(.None) => http.Response.status(404),
+        .Err(error) => refuse(500, what, error),
+    }
+}
+
+priv fn refuse(status: u16, what: str, error: sql.Error) -> http.Response needs { std.Log } {
+    let why = "$error"
+    std.Log.log(.Error, REST, "The database gave an error", [.Str("operation", what), .Str("error", why)])
+    http.Response.status(status)
+}
+
+priv fn get_all_books(details_url: Option<str>) -> http.Response needs { http.Client, sql.Db, std.Log } {
+    let span = std.Log.span_at(.Info, REST, .None, "get_all_books")
+    std.Log.log(.Info, REST, "Getting all books")
+    match try find_books() {
+        .Ok(books) => {
+            if details_url is .Some(url) { enrich_books(url, books) }
+            span.end_with(.Unset, [.Uint("num_books", books.len())])
+            http.Response.json(200, books)
+        },
+        .Err(error) => {
+            let response = refuse(503, "get_all_books", error)
+            span.end_with(.Error, [])
+            response
+        },
+    }
+}
+
+priv fn get_book(id: i32) -> http.Response needs { sql.Db, std.Log } {
+    let span = std.Log.span_at(.Info, REST, .None, "get_book", [.Int("book.id", id.to_i64())])
+    defer span.end()
+    respond_found("get_book", try find_book(id))
+}
+
+priv fn change_book(id: i32, input: BookInput) -> http.Response needs { sql.Db, std.Log } {
+    let span = std.Log.span_at(.Info, REST, .None, "update_book", [
+        .Int("book.id", id.to_i64()),
+        .Str("book.author", input.author),
+        .Str("book.title", input.title),
+    ])
+    defer span.end()
+    respond(200, "update_book", try update_book(id, input))
+}
+
+priv fn remove_book(id: i32) -> http.Response needs { sql.Db, std.Log } {
+    let span = std.Log.span_at(.Info, REST, .None, "delete_book", [.Int("book.id", id.to_i64())])
+    defer span.end()
+    match try delete_book(id) {
+        .Ok(true) => http.Response.empty(200),
+        .Ok(false) => http.Response.status(404),
+        .Err(error) => refuse(500, "delete_book", error),
+    }
+}
+
+priv fn add_book(input: BookInput) -> http.Response needs { Jobs, sql.Db, std.Log } {
+    let span = std.Log.span_at(.Info, REST, .None, "create_book")
+    defer span.end()
+    respond(201, "create_book", try create_and_queue(input))
+}
+
+/// Adds the book and the job for it, or neither.
+priv fn create_and_queue(input: BookInput) -> i32 needs { Jobs, sql.Db, std.Log } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> i32 {
+        let id = provide { sql.InTx(tx.id()) } { create_book(input)? }
+        queue_ingestion(tx.id(), id)?
+        id
+    })?
+}
+
+priv fn add_books(inputs: Vec<BookInput>) -> http.Response needs { sql.Db, std.Log } {
+    let span = std.Log.span_at(.Info, REST, .None, "bulk_create_books", [.Uint("num_books", inputs.len())])
+    defer span.end()
+    respond(201, "bulk_create_books", try create_books(inputs))
+}

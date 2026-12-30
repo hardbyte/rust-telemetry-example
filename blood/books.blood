@@ -1,0 +1,107 @@
+/// The books, and their table.
+namespace bookapp
+
+@derive(std.Eq, std.Json, std.Show, Copy)
+pub enum Status {
+    Available,
+    Borrowed,
+    Lost,
+}
+
+/// Its value of the type `book_status` in the database.
+pub fn Status.to_sql(status: Status) -> str {
+    match status { .Available => "available", .Borrowed => "borrowed", .Lost => "lost" }
+}
+
+impl sql.FromVal for Status {
+    fn from_val(value: sql.Val) -> Status fails { sql.Error } {
+        match value {
+            .Text("available") => .Available,
+            .Text("borrowed") => .Borrowed,
+            .Text("lost") => .Lost,
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
+@derive(std.Eq, std.Json, std.Show, sql.Row)
+pub struct Book {
+    pub id: i32,
+    pub title: str,
+    pub author: str,
+    pub status: Status,
+}
+
+/// What a client sends to add or change a book.
+@derive(std.Json)
+pub struct BookInput {
+    pub title: str,
+    pub author: str,
+    pub status: Option<Status> = .None,
+}
+
+priv const DB: str = "bookapp.db"
+
+pub fn find_books() -> Vec<Book> needs { sql.Db, std.Log } fails { sql.Error } {
+    let span = std.Log.span_at(.Debug, DB, .None, "get_all_books_from_db")
+    defer span.end()
+    errdefer span.mark_error()
+    std.Log.log(.Debug, DB, "Getting all books from database")
+    sql"SELECT id, title, author, status FROM books ORDER BY title, author".query_as<Book>()?
+}
+
+pub fn find_book(id: i32) -> Option<Book> needs { sql.Db, std.Log } fails { sql.Error } {
+    let span = std.Log.span_at(.Info, DB, .None, "get_book_by_id", [.Int("book.id", id.to_i64())])
+    defer span.end()
+    errdefer span.mark_error()
+    sql"SELECT id, title, author, status FROM books WHERE id = $id".query_opt<Book>()?
+}
+
+pub fn create_book(input: BookInput) -> i32 needs { sql.Db, std.Log } fails { sql.Error } {
+    let span = std.Log.span_at(.Info, DB, .None, "create_book_in_db", [
+        .Str("book.title", input.title),
+        .Str("book.author", input.author),
+    ])
+    defer span.end()
+    errdefer span.mark_error()
+    let status = (input.status ?? .Available).to_sql()
+    sql"INSERT INTO books (title, author, status) VALUES (${input.title}, ${input.author}, $status) RETURNING id"
+        .scalar<i32>()?
+}
+
+/// Adds all of them, or none.
+pub fn create_books(inputs: [BookInput]) -> Vec<i32> needs { sql.Db, std.Log } fails { sql.Error } {
+    let span = std.Log.span_at(.Info, DB, .None, "bulk_create_books_in_db", [.Uint("num_books", inputs.len())])
+    defer span.end()
+    errdefer span.mark_error()
+    sql.tx_write(|mut tx: sql.Tx| -> Vec<i32> {
+        let ids: Vec<i32> = []
+        for input in inputs {
+            let status = (input.status ?? .Available).to_sql()
+            ids.push(tx.scalar<i32>(
+                sql"INSERT INTO books (title, author, status) VALUES (${input.title}, ${input.author}, $status) RETURNING id",
+            )?)
+        }
+        ids
+    })?
+}
+
+/// Returns how many books it changed.
+pub fn update_book(id: i32, input: BookInput) -> i64 needs { sql.Db, std.Log } fails { sql.Error } {
+    let span = std.Log.span_at(.Info, DB, .None, "update_book_in_db", [.Int("book.id", id.to_i64())])
+    defer span.end()
+    errdefer span.mark_error()
+    let status = (input.status ?? .Available).to_sql()
+    let changed = sql"UPDATE books SET title = ${input.title}, author = ${input.author}, status = $status WHERE id = $id"
+        .exec()?
+    if changed == 0 { std.Log.log(.Warn, DB, "No book was changed, as there is none with this id") }
+    changed
+}
+
+/// Returns whether there was one.
+pub fn delete_book(id: i32) -> bool needs { sql.Db, std.Log } fails { sql.Error } {
+    let span = std.Log.span_at(.Info, DB, .None, "delete_book_from_db", [.Int("book.id", id.to_i64())])
+    defer span.end()
+    errdefer span.mark_error()
+    sql"DELETE FROM books WHERE id = $id".exec()? > 0
+}

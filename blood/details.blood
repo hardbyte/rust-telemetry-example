@@ -1,0 +1,31 @@
+/// Asks the other service about books.
+namespace bookapp
+
+priv const DETAILS: str = "bookapp.details"
+
+/// Asks about each book by itself, so that its trace has many calls between the services.
+pub fn enrich_books(base_url: str, books: [Book]) needs { http.Client, std.Log } {
+    let span = std.Log.span_at(.Info, DETAILS, .None, "enrich_book_details", [.Uint("num_books", books.len())])
+    std.Log.log(.Info, DETAILS, "Enriching book details", [.Uint("num_books", books.len())])
+    for book in books {
+        let id = book.id.to_i64()
+        let found: Option<Book> = try fetch_book(base_url, book.id)
+        let told = if found is .Some { "Enriched the book" } else { "Can't enrich the book" }
+        std.Log.log(.Debug, DETAILS, told, [.Int("book_id", id)])
+    }
+    span.end()
+}
+
+priv fn fetch_book(base_url: str, id: i32) -> Book needs { http.Client, std.Log } fails { http.ClientError, http.InvalidHeader } {
+    let url = "$base_url/books/$id"
+    let span = std.Log.span_at(.Info, DETAILS, .None, "GET /books/{id}", [
+        .Str("otel.kind", "client"),
+        .Str("http.request.method", "GET"),
+        .Str("url.full", url),
+    ])
+    defer span.end()
+    errdefer span.mark_error()
+    let request = http.ClientRequest.get(url)
+    if span.context() is .Some(ctx) { request = request.with_header("traceparent", ctx.to_traceparent())? }
+    http.Client.execute(request)?.filter_status_ok()?.json<Book>()?
+}

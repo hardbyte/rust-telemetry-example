@@ -1,0 +1,50 @@
+/// Work that is done after a book was added. This service only adds the jobs, to a queue in Awa. The
+/// worker in Rust, in `worker`, does them, as Awa has no worker for Blood.
+namespace bookapp
+
+priv const INGESTION: str = "bookapp.ingestion"
+/// The queue and the kind of job must be those of `worker/src/main.rs`.
+priv const QUEUE: str = "book_ingestion"
+priv const KIND: str = "ingest_book"
+
+@derive(Copy, std.Json)
+priv struct IngestBook {
+    priv book_id: i32,
+}
+
+/// Where jobs go.
+pub service Jobs {
+    /// Adds a job in the transaction `tx`, so that both take effect or neither. `args` and `opts` are
+    /// JSON. Returns its id.
+    fn add(tx: u64, queue: str, kind: str, args: str, opts: str) -> i64 fails { sql.Error };
+}
+
+/// Calls the function in Postgres that Awa has for other languages.
+pub layer AwaJobs: Jobs needs { sql.Db } {
+    fn add(tx: u64, queue: str, kind: str, args: str, opts: str) -> i64 fails { sql.Error } {
+        provide { sql.InTx(tx) } {
+            sql"SELECT id FROM awa.insert_job($kind, $queue, $args::jsonb, $opts::jsonb)".scalar<i64>()?
+        }
+    }
+}
+
+/// Queues the work on a book that `tx` adds.
+pub fn queue_ingestion(tx: u64, book_id: i32) needs { Jobs, std.Log } fails { sql.Error } {
+    let id = book_id.to_i64()
+    let span = std.Log.span_at(.Info, INGESTION, .None, "send $QUEUE", [
+        .Str("otel.kind", "producer"),
+        .Str("messaging.system", "awa"),
+        .Str("messaging.operation.type", "send"),
+        .Str("messaging.destination.name", QUEUE),
+        .Int("book_id", id),
+    ])
+    defer span.end()
+    errdefer span.mark_error()
+    // Awa's worker goes on with the trace that it finds here.
+    let opts = match span.context() {
+        .Some(ctx) => "{\"metadata\": {\"awa:traceparent\": \"${ctx.to_traceparent()}\"}}",
+        .None => "{}",
+    }
+    let job = Jobs.add(tx, QUEUE, KIND, std.json.encode(IngestBook { book_id }), opts)?
+    std.Log.log(.Info, INGESTION, "Queued the book", [.Int("book_id", id), .Int("job_id", job)])
+}
